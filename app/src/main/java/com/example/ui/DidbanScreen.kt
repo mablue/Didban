@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -464,6 +465,10 @@ fun DidbanScreen(
                 enter = fadeIn(animationSpec = tween(400)),
                 exit = fadeOut(animationSpec = tween(180))
             ) {
+                BackHandler(enabled = isInStandby) {
+                    isInStandby = false
+                    lastInteractionTick++
+                }
                 StandbyBlackDimOverlay(
                     isPaused = isPaused,
                     isAlarmPlaying = isAlarmPlaying,

@@ -226,12 +226,6 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
                 allowEnglishFallback = prefs.allowEnglishFallback,
                 forceRepeat = true
             )
-        } else {
-            speechManager.speakText(
-                text = "شیئی تشخیص داده نشد",
-                allowEnglishFallback = false,
-                forceRepeat = true
-            )
         }
     }
 
@@ -344,11 +338,13 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             prefsRepo.resetModelSettings()
         }
-        speechManager.speakText(
-            text = "تنظیمات مدل به حالت پیش‌فرض بازگشت",
-            allowEnglishFallback = false,
-            forceRepeat = true
-        )
+        if (preferences.value.speechEnabled) {
+            speechManager.speakText(
+                text = "تنظیمات مدل به حالت پیش‌فرض بازگشت",
+                allowEnglishFallback = false,
+                forceRepeat = true
+            )
+        }
     }
 
     fun setAlarmOnFirstDetection(enabled: Boolean) {

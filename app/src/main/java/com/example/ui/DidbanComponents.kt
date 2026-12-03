@@ -461,12 +461,14 @@ fun SpokenPhraseCard(
             .clickable(onClick = onTapRepeat)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
-                liveRegion = LiveRegionMode.Polite
+                if (spokenText.isNotBlank()) {
+                    liveRegion = LiveRegionMode.Polite
+                }
                 stateDescription = if (speechEnabled) "گویش فعال" else "بی‌صدا"
                 contentDescription = if (spokenText.isNotBlank()) {
                     "موارد شناسایی‌شده: $spokenText. وضعیت صدا: ${if (speechEnabled) "فعال" else "غیرفعال"}. برای خواندن دوباره ضربه بزنید"
                 } else {
-                    "در انتظار تشخیص شیء. وضعیت صدا: ${if (speechEnabled) "فعال" else "غیرفعال"}"
+                    "وضعیت صدا: ${if (speechEnabled) "فعال" else "غیرفعال"}"
                 }
             }
             .testTag("spoken_phrase_card")
