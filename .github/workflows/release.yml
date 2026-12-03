@@ -1,161 +1,214 @@
-name: Build & Publish Release
+name: Build Split Release APKs
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
-    inputs:
-      tag_name:
-        description: 'Release Tag (e.g. v1.0.0)'
-        required: false
-        default: 'v1.0.0'
-      release_title:
-        description: 'Release Title'
-        required: false
-        default: 'Didban Vision (دیدبان نابینایان) - Release'
-      prerelease:
-        description: 'Mark as Pre-release'
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: write
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  release:
-    name: Build & Publish to Releases
+  build-apks:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout Code
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+
+      - name: Load didban-config.txt & GitHub Secrets
+        id: load-cfg
+        env:
+          GH_MYKET_RSA: ${{ secrets.MYKET_RSA_PUBLIC_KEY }}
+          GH_BAZAAR_RSA: ${{ secrets.BAZAAR_RSA_PUBLIC_KEY }}
+          GH_RELEASE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          GH_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
+          GH_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          CFG_FILE="didban-config.txt"
+          if [ ! -f "$CFG_FILE" ] && [ -f "keystore/didban-keystore-credentials.txt" ]; then
+            CFG_FILE="keystore/didban-keystore-credentials.txt"
+          fi
+          echo "Reading repository config from: $CFG_FILE"
+
+          read_cfg() {
+            local key="$1"
+            if [ -f "$CFG_FILE" ]; then
+              (grep -E "^${key}=" "$CFG_FILE" || true) | tail -n 1 | cut -d'=' -f2- | tr -d '\r' | xargs
+            fi
+          }
+
+          CFG_MYKET="$(read_cfg MYKET_RSA_PUBLIC_KEY)"
+          CFG_BAZAAR="$(read_cfg BAZAAR_RSA_PUBLIC_KEY)"
+          CFG_REL_FILE="$(read_cfg RELEASE_KEYSTORE_FILE)"
+          CFG_KEY_ALIAS="$(read_cfg RELEASE_KEY_ALIAS)"
+          CFG_REL_B64="$(read_cfg RELEASE_KEYSTORE_BASE64)"
+          CFG_STORE_PASS="$(read_cfg RELEASE_STORE_PASSWORD)"
+          CFG_KEY_PASS="$(read_cfg RELEASE_KEY_PASSWORD)"
+
+          FINAL_MYKET="${GH_MYKET_RSA:-${CFG_MYKET:-PENDING_MYKET_RSA_KEY}}"
+          FINAL_BAZAAR="${GH_BAZAAR_RSA:-${CFG_BAZAAR:-PENDING_BAZAAR_RSA_KEY}}"
+
+          {
+            echo "MYKET_RSA_PUBLIC_KEY=${FINAL_MYKET}"
+            echo "BAZAAR_RSA_PUBLIC_KEY=${FINAL_BAZAAR}"
+          } > .env
+
+          REL_FILE="${CFG_REL_FILE:-keystore/didban-upload-key.jks}"
+          REL_ALIAS="${CFG_KEY_ALIAS:-upload}"
+          REL_B64="${GH_RELEASE_B64:-${CFG_REL_B64:-}}"
+          REL_STORE_PASS="${GH_STORE_PASS:-${CFG_STORE_PASS:-}}"
+          REL_KEY_PASS="${GH_KEY_PASS:-${CFG_KEY_PASS:-}}"
+
+          if [ -n "$GH_RELEASE_B64" ] || { [ ! -f "$REL_FILE" ] && [ -n "$REL_B64" ]; }; then
+            echo "Decoding release keystore into $REL_FILE..."
+            mkdir -p "$(dirname "$REL_FILE")"
+            printf '%s' "$REL_B64" | base64 -d > "$REL_FILE"
+          fi
+
+          if [ ! -f "$REL_FILE" ]; then
+            echo "::error::Release keystore file '$REL_FILE' not found and RELEASE_KEYSTORE_BASE64 is empty!"
+            exit 1
+          fi
+
+          if [ -z "$REL_STORE_PASS" ] || [ -z "$REL_KEY_PASS" ]; then
+            echo "::error::RELEASE_STORE_PASSWORD or RELEASE_KEY_PASSWORD missing in $CFG_FILE and GitHub Secrets!"
+            exit 1
+          fi
+
+          echo "::add-mask::$REL_STORE_PASS"
+          echo "::add-mask::$REL_KEY_PASS"
+          echo "KEYSTORE_PATH=$PWD/$REL_FILE" >> "$GITHUB_ENV"
+          {
+            echo "KEY_ALIAS=$REL_ALIAS"
+            echo "STORE_PASSWORD=$REL_STORE_PASS"
+            echo "KEY_PASSWORD=$REL_KEY_PASS"
+          } >> "$GITHUB_ENV"
+          echo "Release keystore ready at $REL_FILE (alias: $REL_ALIAS)"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
-          cache: 'gradle'
 
-      - name: Setup Keystores & Environment
+      - name: Verify Release Keystore Fingerprint
         run: |
-          # Create .env if missing for Secrets Gradle plugin
-          touch .env
+          keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" | grep -E "Alias name:|Valid from:|SHA1:|SHA256:"
 
-          # Restore debug.keystore from base64 or generate standard debug keystore
-          if [ -f "debug.keystore.base64" ]; then
-            echo "Restoring debug.keystore from debug.keystore.base64..."
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f "debug.keystore" ]; then
-            echo "Generating standard debug.keystore..."
-            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
-
-          # Setup upload keystore for release builds
-          if [ ! -f "my-upload-key.jks" ]; then
-            echo "Generating fallback upload keystore..."
-            keytool -genkey -v -keystore my-upload-key.jks -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Didban Release,O=AIStudio,C=US"
-          fi
-
-          ls -la debug.keystore my-upload-key.jks
-
-      - name: Grant Execute Permission to Gradle Wrapper
-        run: chmod +x gradlew
-
-      - name: Run Tests
-        run: ./gradlew testDebugUnitTest --no-daemon
-        env:
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || 'android' }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'android' }}
-          KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH || 'my-upload-key.jks' }}
-
-      - name: Build Debug & Release Binaries (APK & AAB)
-        run: |
-          echo "Building Debug APK..."
-          ./gradlew assembleDebug --no-daemon
-          
-          echo "Building Release APK and App Bundle (AAB)..."
-          ./gradlew assembleRelease bundleRelease --no-daemon || true
-        env:
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || 'android' }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'android' }}
-          KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH || 'my-upload-key.jks' }}
-
-      - name: Package Release Assets
-        id: package_assets
-        run: |
-          mkdir -p release-assets
-          
-          TAG="${{ github.ref_name }}"
-          if [ -z "$TAG" ] || [ "$TAG" = "main" ] || [ "$TAG" = "master" ]; then
-            TAG="${{ inputs.tag_name || 'v1.0.0' }}"
-          fi
-          echo "CURRENT_TAG=$TAG" >> $GITHUB_ENV
-          
-          # Copy and rename Debug APK
-          if ls app/build/outputs/apk/debug/*.apk 1> /dev/null 2>&1; then
-            cp app/build/outputs/apk/debug/*.apk "release-assets/Didban-Vision-${TAG}-debug.apk"
-            echo "Copied debug APK"
-          fi
-          
-          # Copy and rename Release APK if available
-          if ls app/build/outputs/apk/release/*.apk 1> /dev/null 2>&1; then
-            cp app/build/outputs/apk/release/*.apk "release-assets/Didban-Vision-${TAG}-release.apk"
-            echo "Copied release APK"
-          fi
-          
-          # Copy and rename Release AAB if available
-          if ls app/build/outputs/bundle/release/*.aab 1> /dev/null 2>&1; then
-            cp app/build/outputs/bundle/release/*.aab "release-assets/Didban-Vision-${TAG}-release.aab"
-            echo "Copied release AAB bundle"
-          fi
-          
-          # Generate SHA256 Checksums
-          cd release-assets
-          sha256sum * > "checksums-sha256.txt"
-          cd ..
-          
-          echo "Assets packaged successfully:"
-          ls -la release-assets/
-
-      - name: Upload Artifacts to Workflow Run
-        uses: actions/upload-artifact@v4
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          name: didban-binaries
-          path: release-assets/*
-          retention-days: 30
+          gradle-version: '9.3.1'
 
-      - name: Create GitHub Release and Upload Binaries
+      - name: Ensure debug keystore exists for unit tests
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Run unit tests
+        run: gradle :app:testDebugUnitTest
+
+      - name: Build Store-Clean Release APKs & Cafe Bazaar AAB
+        run: |
+          mkdir -p dist-release
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)
+
+          echo "=== 1) Myket Split Release APKs (PAY_THROUGH_BAZAAR stripped) ==="
+          gradle :app:assembleRelease -PsplitApks=true -PtargetStore=myket
+          for f in app/build/outputs/apk/release/*.apk; do
+            base=$(basename "$f")
+            abi=$(echo "$base" | sed -E 's/^app-(.*)-release\.apk$/\1/')
+            out="dist-release/didban-myket-${abi}-release.apk"
+            cp "$f" "$out"
+            if [ -n "$AAPT2" ]; then
+              PERMS=$("$AAPT2" dump permissions "$out")
+              if echo "$PERMS" | grep -q "PAY_THROUGH_BAZAAR"; then
+                echo "::error::Myket APK $out still contains PAY_THROUGH_BAZAAR!"
+                exit 1
+              fi
+              VER=$("$AAPT2" dump badging "$out" | head -n 1)
+              echo "Myket verified [$abi]: $VER"
+            fi
+          done
+
+          echo "=== 2) Cafe Bazaar Split Release APKs (unique ABI versionCodes) ==="
+          gradle :app:assembleRelease -PsplitApks=true -PtargetStore=bazaar
+          for f in app/build/outputs/apk/release/*.apk; do
+            base=$(basename "$f")
+            abi=$(echo "$base" | sed -E 's/^app-(.*)-release\.apk$/\1/')
+            out="dist-release/didban-bazaar-${abi}-release.apk"
+            cp "$f" "$out"
+            if [ -n "$AAPT2" ]; then
+              PERMS=$("$AAPT2" dump permissions "$out")
+              if echo "$PERMS" | grep -q "ir.mservices.market.BILLING"; then
+                echo "::error::Bazaar APK $out still contains Myket BILLING permission!"
+                exit 1
+              fi
+              VER=$("$AAPT2" dump badging "$out" | head -n 1)
+              echo "Bazaar verified [$abi]: $VER"
+            fi
+          done
+
+          echo "=== 3) Cafe Bazaar Android App Bundle (.aab) ==="
+          gradle :app:bundleRelease -PtargetStore=bazaar
+          cp app/build/outputs/bundle/release/app-release.aab dist-release/didban-bazaar-release.aab
+
+          echo "=== 4) Generate Cafe Bazaar .bin via cafebazaar/bundle-signer v0.1.14 ==="
+          BUNDLE_SIGNER_JAR="/tmp/bundlesigner-0.1.14.jar"
+          curl -fsSL --retry 3 \
+            "https://github.com/cafebazaar/bundle-signer/releases/download/v0.1.14/bundlesigner-0.1.14.jar" \
+            -o "$BUNDLE_SIGNER_JAR"
+          java -jar "$BUNDLE_SIGNER_JAR" genbin -v \
+            --bundle dist-release/didban-bazaar-release.aab \
+            --bin dist-release \
+            --v2-signing-enabled true \
+            --v3-signing-enabled false \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASSWORD \
+            --key-pass env:KEY_PASSWORD
+          if [ ! -s dist-release/didban-bazaar-release.bin ]; then
+            echo "::error::Failed to generate dist-release/didban-bazaar-release.bin!"
+            exit 1
+          fi
+
+          echo "=== 5) Universal All-Stores Sideload APK ==="
+          gradle :app:assembleRelease -PtargetStore=all
+          cp app/build/outputs/apk/release/app-release.apk dist-release/didban-allstores-universal-release.apk
+
+          ls -lh dist-release/
+
+      - name: Publish Tagged Release APKs & AAB
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ env.CURRENT_TAG }}
-          name: ${{ inputs.release_title || env.CURRENT_TAG }}
-          files: release-assets/*
-          draft: false
-          prerelease: ${{ inputs.prerelease || false }}
+          files: dist-release/*
           generate_release_notes: true
+
+      - name: Publish Latest Build to Rolling GitHub Release (No Artifact Quota Used)
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: "didban Latest Store Releases & AAB (build #${{ github.run_number }})"
           body: |
-            ## سامانه دیدبان نابینایان (Didban Vision) - نسخه ${{ env.CURRENT_TAG }}
-            
-            ### فایل‌های آماده دانلود:
-            - **نسخه APK دیباگ (نصب فوری روی تمامی گوشی‌های اندروید)**: `Didban-Vision-${{ env.CURRENT_TAG }}-debug.apk`
-            - **نسخه APK نهایی**: `Didban-Vision-${{ env.CURRENT_TAG }}-release.apk`
-            - **باندل گوگل پلی (AAB)**: `Didban-Vision-${{ env.CURRENT_TAG }}-release.aab`
-            - **کدهای اعتبارسنجی هش**: `checksums-sha256.txt`
-            
-            ### ویژگی‌های کلیدی:
-            - رادار تشخیص موانع پرسرعت (YOLO v11) با محاسبه فواصل، بردار سرعت و جهت حرکت.
-            - دیتاست اختصاصی بومی ایران (موتور در پیاده‌رو، جوب، پل فلزی، میله‌های زرد، اسکناس‌های تومان).
-            - موتور صوتی داخلی eSpeak-NG آفلاین و پرسرعت برای زبان فارسی با تقویت صدا.
-            - الگوریتم اولویت‌بندی لحظه‌ای شرایط محیطی (از مهم به جزئی).
-            - استودیوی دانلود دیتاست از گوگل بدون API و آموزش درون‌دستگاهی مدل.
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            Signed Release builds using didban-config.txt & permanent keystore/didban-upload-key.jks:
+            - didban-myket-*-release.apk (split ABIs + universal with unique ABI versionCodes)
+            - didban-bazaar-*-release.apk (split ABIs + universal with unique ABI versionCodes: arm64-v8a > armeabi-v7a > x86_64 > universal)
+            - didban-bazaar-release.aab (Android App Bundle for Cafe Bazaar)
+            - didban-bazaar-release.bin (Cafe Bazaar signed digest via bundle-signer v0.1.14)
+            - didban-allstores-universal-release.apk (direct sideload universal APK)
+          prerelease: true
+          make_latest: "true"
+          files: dist-release/*

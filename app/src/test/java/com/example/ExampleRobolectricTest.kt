@@ -1,20 +1,10 @@
 package com.example
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.RectF
 import androidx.test.core.app.ApplicationProvider
-import com.example.model.CustomTrainedClass
 import com.example.model.ObjectCategory
-import com.example.model.SafetyStatus
-import com.example.service.CustomTrainedObjectRepository
-import com.example.service.DatasetAugmentationEngine
-import com.example.service.IranDatasetRepository
-import com.example.service.OnDeviceTrainer
-import com.example.service.YoloVisionTracker
-import kotlinx.coroutines.runBlocking
+import com.example.service.PersianLabelDictionary
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,10 +15,6 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class ExampleRobolectricTest {
 
-    private val tracker = YoloVisionTracker()
-    private val augmentationEngine = DatasetAugmentationEngine()
-    private val trainer = OnDeviceTrainer()
-
     @Test
     fun `read string from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -37,134 +23,256 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `test clock position calculation`() {
-        assertEquals(9, tracker.calculateClockPosition(0.1f))
-        assertEquals(10, tracker.calculateClockPosition(0.3f))
-        assertEquals(12, tracker.calculateClockPosition(0.5f))
-        assertEquals(2, tracker.calculateClockPosition(0.75f))
-        assertEquals(3, tracker.calculateClockPosition(0.9f))
-    }
-
-    @Test
-    fun `test distance estimation`() {
-        val motorBox = RectF(0.2f, 0.2f, 0.6f, 0.7f) // height = 0.5f
-        val distance = tracker.estimateDistance("موتورسیکلت", ObjectCategory.HAZARD, motorBox)
-        assertTrue("Distance should be within realistic range", distance in 1.5f..2.5f)
-
-        val moneyBox = RectF(0.2f, 0.3f, 0.8f, 0.7f) // height = 0.4f
-        val moneyDist = tracker.estimateDistance("اسکناس ۱۰۰ هزار تومانی", ObjectCategory.CURRENCY, moneyBox)
-        assertTrue("Banknote close distance expected", moneyDist < 0.5f)
-    }
-
-    @Test
-    fun `test kinematic tracking and collision alert`() {
-        val initialBox = RectF(0.3f, 0.2f, 0.6f, 0.5f)
-        val t0 = 100000L
-
-        val r0 = tracker.trackKinematics("obj_bike_test", initialBox, 6.0f, t0)
-        assertEquals(0f, r0.speedKmh, 0.01f)
-
-        val approachingBox = RectF(0.25f, 0.15f, 0.75f, 0.85f)
-        val t1 = t0 + 300L
-        val r1 = tracker.trackKinematics("obj_bike_test", approachingBox, 1.5f, t1)
-
-        assertTrue(r1.isApproaching)
-        assertTrue(r1.isCollisionRisk)
-        assertNotNull(r1.timeToCollision)
-    }
-
-    @Test
-    fun `test dataset augmentation engine creates diverse variations`() = runBlocking {
-        val testBmp = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
-        val augmented = augmentationEngine.generateAugmentations(testBmp)
-        assertTrue("Should produce multiple visual variations", augmented.size >= 5)
-
-        val titles = augmented.map { it.titleFa }
-        assertTrue(titles.any { it.contains("افقی") })
-        assertTrue(titles.any { it.contains("آفتاب") })
-        assertTrue(titles.any { it.contains("تاریکی") })
-        assertTrue(titles.any { it.contains("لرزش") })
-    }
-
-    @Test
-    fun `test custom trained repository and on-device training`() = runBlocking {
-        val sampleBmp = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
-        val trained = trainer.trainCustomModel(
-            objectNameFa = "قرص لوزارتان ۲۵",
-            category = ObjectCategory.DAILY_ITEM,
-            physicalHeightMeters = 0.05f,
-            isCollisionThreat = false,
-            originalImages = listOf(sampleBmp),
-            augmentedImages = listOf(sampleBmp, sampleBmp),
-            onProgress = {}
+    fun `labels sorted strictly descending by confidence`() {
+        val raw = listOf(
+            "Cup" to 0.62f,
+            "Table" to 0.94f,
+            "Chair" to 0.81f,
+            "Bottle" to 0.40f
         )
 
-        assertNotNull(trained)
-        assertEquals("قرص لوزارتان ۲۵", trained.nameFa)
-        assertTrue(trained.accuracyScore > 0.90f)
+        val processed = PersianLabelDictionary.processLabels(
+            rawLabels = raw,
+            enabledCategories = ObjectCategory.entries.toSet(),
+            minConfidence = 0.55f
+        )
 
-        val detections = CustomTrainedObjectRepository.createDetectionsFromCustomClasses()
-        assertTrue(detections.any { it.labelFa == "قرص لوزارتان ۲۵" })
+        assertEquals(listOf("میز", "صندلی", "فنجان"), processed.map { it.labelFa })
+        val speech = PersianLabelDictionary.buildSpeechText(processed, maxLabelsToSpeak = 4)
+        assertEquals("میز، صندلی، فنجان", speech)
     }
 
     @Test
-    fun `test iran dataset repository integrity`() {
-        val scenarios = IranDatasetRepository.scenarios
-        assertTrue(scenarios.isNotEmpty())
+    fun `disabled categories are filtered out`() {
+        val raw = listOf(
+            "Person" to 0.96f,
+            "Car" to 0.89f,
+            "Chair" to 0.84f,
+            "Apple" to 0.77f
+        )
 
-        val motorScenario = scenarios.firstOrNull { it.id == "motor_sidewalk" }
-        assertNotNull(motorScenario)
-        assertEquals(SafetyStatus.CRITICAL, motorScenario?.safetyStatus)
+        val enabled = setOf(ObjectCategory.VEHICLES_STREET, ObjectCategory.FOOD_KITCHEN)
+        val processed = PersianLabelDictionary.processLabels(
+            rawLabels = raw,
+            enabledCategories = enabled,
+            minConfidence = 0.50f
+        )
 
-        val joubScenario = scenarios.firstOrNull { it.id == "joub_and_bridge" }
-        assertNotNull(joubScenario)
-
-        val moneyScenario = scenarios.firstOrNull { it.id == "iran_banknotes" }
-        assertNotNull(moneyScenario)
+        assertEquals(listOf("خودرو", "سیب"), processed.map { it.labelFa })
     }
 
     @Test
-    fun `test espeak ng phoneme transliterator`() {
-        val espeak = com.example.service.EspeakNgVoiceSynthesizer()
-        val phonemes = espeak.textToPhonemes("خطر فوری موتورسیکلت در پیاده‌رو")
-        assertTrue(phonemes.isNotBlank())
-        assertTrue(phonemes.contains("xatar"))
-        assertTrue(phonemes.contains("fowri"))
-        assertTrue(phonemes.contains("motorsiklet"))
+    fun `duplicate persian labels keep highest confidence only`() {
+        val raw = listOf(
+            "Smartphone" to 0.91f,
+            "Mobile phone" to 0.83f,
+            "Cell phone" to 0.75f
+        )
+
+        val processed = PersianLabelDictionary.processLabels(
+            rawLabels = raw,
+            enabledCategories = setOf(ObjectCategory.DAILY_PERSONAL),
+            minConfidence = 0.50f
+        )
+
+        assertEquals(1, processed.size)
+        assertEquals("گوشی موبایل", processed.first().labelFa)
+        assertEquals(0.91f, processed.first().confidence, 0.001f)
     }
 
     @Test
-    fun `test persian guidance algorithm priority sorting`() {
-        val collisionObj = com.example.model.DetectedObject(
-            id = "c1",
-            labelFa = "موتورسیکلت",
-            labelEn = "Motorcycle",
-            category = ObjectCategory.HAZARD,
-            boundingBox = RectF(0.2f, 0.2f, 0.5f, 0.7f),
-            confidence = 0.98f,
-            distanceMeters = 1.8f,
-            speedKmh = 25f,
-            velocityVector = Pair(0.1f, 0.3f),
-            trajectoryNameFa = "به سمت شما",
-            isApproaching = true,
-            isCollisionRisk = true,
-            clockPosition = 12
+    fun `max labels cap limits spoken output to clearest items`() {
+        val raw = listOf(
+            "Door" to 0.95f,
+            "Chair" to 0.90f,
+            "Table" to 0.85f,
+            "Window" to 0.80f
         )
 
-        val guidanceCrit = com.example.service.PersianGuidanceAlgorithm.generatePrioritizedGuidance(
-            listOf(collisionObj),
-            SafetyStatus.CRITICAL
+        val processed = PersianLabelDictionary.processLabels(
+            rawLabels = raw,
+            enabledCategories = ObjectCategory.entries.toSet(),
+            minConfidence = 0.50f
         )
-        assertEquals(com.example.service.PersianGuidanceAlgorithm.GuidanceLevel.CRITICAL, guidanceCrit.level)
-        assertTrue(guidanceCrit.isUrgent)
-        assertTrue(guidanceCrit.speechText.contains("خطر فوری"))
-        assertTrue(guidanceCrit.speechText.contains("موتورسیکلت"))
 
-        val guidanceEmpty = com.example.service.PersianGuidanceAlgorithm.generatePrioritizedGuidance(
-            emptyList(),
-            SafetyStatus.SAFE
+        val speech = PersianLabelDictionary.buildSpeechText(processed, maxLabelsToSpeak = 2)
+        assertEquals("در، صندلی", speech)
+        assertTrue(processed.size == 4)
+    }
+
+    @Test
+    fun `mlkit acceleration analytics storage file is pre-created`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.service.CameraObjectAnalyzer.ensureMlKitAccelerationStorage(context)
+
+        val storageFile = java.io.File(
+            java.io.File(context.filesDir, "com.google.mlkit.acceleration"),
+            "com.google.perception.acceleration_analytics_storage_v2."
         )
-        assertEquals(com.example.service.PersianGuidanceAlgorithm.GuidanceLevel.ALL_CLEAR, guidanceEmpty.level)
-        assertTrue(guidanceEmpty.speechText.contains("باز و آزاد است"))
+        assertTrue(storageFile.exists())
+    }
+
+    @Test
+    fun `torch modes include off, auto_dark, and on`() {
+        val ids = com.example.model.TorchMode.entries.map { it.id }
+        assertEquals(listOf("off", "auto_dark", "on"), ids)
+    }
+
+    @Test
+    fun `embedded espeak-ng 1_52 persian voice data extracts cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val parentDir = com.example.service.EspeakNgTtsEngine.ensureVoiceDataExtracted(context)
+        val dataDir = java.io.File(parentDir, "espeak-ng-data")
+
+        assertTrue(java.io.File(dataDir, "phondata").exists())
+        assertTrue(java.io.File(dataDir, "phonindex").exists())
+        assertTrue(java.io.File(dataDir, "phontab").exists())
+        assertTrue(java.io.File(dataDir, "fa_dict").exists())
+        assertTrue(java.io.File(dataDir, "lang/ira/fa").exists())
+        assertEquals("1.52.0", java.io.File(dataDir, "version").readText().trim())
+    }
+
+    @Test
+    fun `first detection alerts default to disabled and model defaults match factory values`() {
+        val prefs = com.example.model.UserPreferences()
+        assertEquals(false, prefs.alarmOnFirstDetection)
+        assertEquals(false, prefs.smsOnFirstDetection)
+        assertEquals(false, prefs.callOnFirstDetection)
+        assertEquals(false, prefs.capturePhotoOnDetection)
+        assertEquals(true, prefs.speechEnabled)
+        assertEquals("", prefs.emergencyPhoneNumber)
+        assertEquals(com.example.model.ModelResolutionPreset.STANDARD, prefs.modelResolution)
+        assertEquals(0.55f, prefs.confidenceThreshold, 0.001f)
+        assertEquals(1000L, prefs.scanIntervalMs)
+        assertEquals(4, prefs.maxLabelsToSpeak)
+    }
+
+    @Test
+    fun `emergency phone normalizer handles persian digits and formatting`() {
+        assertEquals(
+            "+989123456789",
+            com.example.service.EmergencyActionManager.normalizePhoneNumber(" +۹۸ ۹۱۲-۳۴۵ ۶۷۸۹ ")
+        )
+        assertEquals(
+            "09120001122",
+            com.example.service.EmergencyActionManager.normalizePhoneNumber("۰۹۱۲۰۰٠۱۱۲۲")
+        )
+    }
+
+    @Test
+    fun `comma separated emergency phone parser deduplicates and filters invalid entries`() {
+        val parsed = com.example.service.EmergencyActionManager.parsePhoneNumbers(
+            " ۰۹۱۲۱۱۱۲۲۳۳ , 0935-444-5566، +۹۸۹۱۲۱۱۱۲۲۳۳, 12 , 09121112233 "
+        )
+        assertEquals(
+            listOf("09121112233", "09354445566", "+989121112233"),
+            parsed
+        )
+    }
+
+    @Test
+    fun `photo storage ring buffer evicts oldest files when space is low or quota exceeded`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val testDir = java.io.File(context.cacheDir, "ring_buffer_test")
+        testDir.deleteRecursively()
+        testDir.mkdirs()
+
+        val f1 = java.io.File(testDir, "old1.jpg").apply {
+            writeBytes(ByteArray(1000))
+            setLastModified(1000L)
+        }
+        val f2 = java.io.File(testDir, "old2.jpg").apply {
+            writeBytes(ByteArray(1000))
+            setLastModified(2000L)
+        }
+        val f3 = java.io.File(testDir, "new3.jpg").apply {
+            writeBytes(ByteArray(1000))
+            setLastModified(3000L)
+        }
+
+        // Case 1: Album quota 2500 bytes, incoming 1000 bytes -> must evict old1 & old2
+        val deletedByQuota = com.example.service.PhotoStorageManager.evictOldestFiles(
+            directory = testDir,
+            incomingBytes = 1000L,
+            availableFreeBytes = 500_000_000L,
+            maxAlbumBytes = 2500L,
+            maxAlbumCount = 10,
+            minFreeDeviceBytes = 100_000_000L
+        )
+        assertEquals(2, deletedByQuota)
+        assertEquals(false, f1.exists())
+        assertEquals(false, f2.exists())
+        assertTrue(f3.exists())
+
+        // Case 2: Low free space -> evict remaining old file before writing new
+        val deletedByLowSpace = com.example.service.PhotoStorageManager.evictOldestFiles(
+            directory = testDir,
+            incomingBytes = 1000L,
+            availableFreeBytes = 1000L,
+            maxAlbumBytes = 100_000_000L,
+            maxAlbumCount = 10,
+            minFreeDeviceBytes = 5000L
+        )
+        assertEquals(1, deletedByLowSpace)
+        assertEquals(false, f3.exists())
+        testDir.deleteRecursively()
+    }
+
+    @Test
+    fun `emergency permissions default to denied in sandbox`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals(false, com.example.service.EmergencyActionManager.hasSmsPermission(context))
+        assertEquals(false, com.example.service.EmergencyActionManager.hasCallPermission(context))
+        assertEquals(false, com.example.service.EmergencyActionManager.hasPhoneStatePermission(context))
+    }
+
+    @Test
+    fun `every category has compact shortTitleFa and distinct persian items`() {
+        ObjectCategory.entries.forEach { category ->
+            assertTrue(category.shortTitleFa.isNotBlank())
+            assertTrue(category.titleFa.isNotBlank())
+            val items = PersianLabelDictionary.getDistinctLabelsByCategory(category)
+            assertTrue("Category ${category.id} should have items", items.isNotEmpty())
+            assertEquals(items.distinct(), items)
+        }
+        assertTrue(com.example.model.UserPreferences().disabledIndividualLabels.isEmpty())
+    }
+
+    @Test
+    fun `individual label toggles filter only selected items inside enabled category`() {
+        val raw = listOf(
+            "Person" to 0.95f,
+            "Face" to 0.88f,
+            "Hand" to 0.72f
+        )
+
+        val processed = PersianLabelDictionary.processLabels(
+            rawLabels = raw,
+            enabledCategories = setOf(ObjectCategory.PEOPLE),
+            disabledIndividualLabels = setOf("صورت"),
+            minConfidence = 0.50f
+        )
+
+        assertEquals(listOf("شخص", "دست"), processed.map { it.labelFa })
+    }
+
+    @Test
+    fun `keep screen on and standby defaults are configured properly`() {
+        val prefs = com.example.model.UserPreferences()
+        assertTrue(prefs.keepScreenOn)
+        assertEquals(com.example.model.StandbyTimeoutPreset.STANDARD_20S, prefs.standbyTimeout)
+        assertEquals(
+            listOf(0, 10, 20, 60),
+            com.example.model.StandbyTimeoutPreset.entries.map { it.seconds }
+        )
+    }
+
+    @Test
+    fun `battery optimization helper reads status safely`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val ignoring = com.example.service.BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+        assertEquals(false, ignoring)
     }
 }
+
+
