@@ -215,7 +215,7 @@ class PersianSpeechManager(private val context: Context) {
 
     fun speakText(
         text: String,
-        allowEnglishFallback: Boolean = false,
+        allowEnglishFallback: Boolean = true,
         forceRepeat: Boolean = false
     ) {
         if (text.isBlank()) return
@@ -237,7 +237,7 @@ class PersianSpeechManager(private val context: Context) {
             return
         }
 
-        // Secondary: Android system TTS
+        // Secondary: Android system TTS (automatically speaks Finglish on Locale.US if Persian voice is absent)
         val currentStatus = _ttsStatus.value
         if (currentStatus == TtsStatus.INITIALIZING || currentStatus == TtsStatus.ERROR) return
         if (currentStatus == TtsStatus.PERSIAN_MISSING_DATA && !allowEnglishFallback && !forceRepeat) {
@@ -248,15 +248,26 @@ class PersianSpeechManager(private val context: Context) {
         lastSpokenText = text
         lastSpokenTimeMs = now
 
-        if (currentStatus == TtsStatus.PERSIAN_MISSING_DATA && allowEnglishFallback) {
+        val textToSpeak = if (currentStatus == TtsStatus.PERSIAN_MISSING_DATA) {
             activeTts.language = Locale.US
+            if (containsPersianScript(text)) {
+                PersianLabelDictionary.persianToFinglish(text)
+            } else {
+                text
+            }
+        } else {
+            text
         }
 
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
         activeTts.setSpeechRate(speechRate)
-        activeTts.speak(text, TextToSpeech.QUEUE_FLUSH, params, "didban_${now}")
+        activeTts.speak(textToSpeak, TextToSpeech.QUEUE_FLUSH, params, "didban_${now}")
+    }
+
+    private fun containsPersianScript(text: String): Boolean {
+        return text.any { ch -> ch in '\u0600'..'\u06FF' || ch in '\uFB50'..'\uFDFF' || ch in '\uFE70'..'\uFEFF' }
     }
 
     fun stop() {

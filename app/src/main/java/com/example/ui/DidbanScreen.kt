@@ -142,6 +142,8 @@ fun DidbanScreen(
     val lastEmergencyStatus by viewModel.lastEmergencyStatus.collectAsState()
     val capturedStorageStats by viewModel.capturedStorageStats.collectAsState()
     val isIgnoringBatteryOptimizations by viewModel.isIgnoringBatteryOptimizations.collectAsState()
+    val activeVisionEngineLabel by viewModel.activeVisionEngineLabel.collectAsState()
+    val isThermalThrottling by viewModel.isThermalThrottling.collectAsState()
 
     var showSettingsSheet by remember { mutableStateOf(false) }
     var batteryBannerDismissed by remember { mutableStateOf(false) }
@@ -199,15 +201,16 @@ fun DidbanScreen(
         cameraAnalyzer.setTorchMode(preferences.torchMode)
     }
 
+    val hidePreviewSurface = preferences.batterySaverHidePreview || isInStandby
     LaunchedEffect(
         hasCameraPermission,
-        preferences.batterySaverHidePreview,
+        hidePreviewSurface,
         preferences.modelResolution,
         previewViewRef,
         lifecycleOwner
     ) {
         if (!hasCameraPermission) return@LaunchedEffect
-        if (preferences.batterySaverHidePreview) {
+        if (hidePreviewSurface) {
             previewViewRef = null
             cameraAnalyzer.bindCamera(
                 lifecycleOwner = lifecycleOwner,
@@ -216,7 +219,10 @@ fun DidbanScreen(
                 onLabelsDetected = { labels, snapshotProvider ->
                     viewModel.onRawLabelsDetected(labels, snapshotProvider)
                 },
-                onTorchStateChanged = { on -> viewModel.setTorchState(on) }
+                onTorchStateChanged = { on -> viewModel.setTorchState(on) },
+                onTelemetryChanged = { engine, thermal ->
+                    viewModel.updateVisionTelemetry(engine, thermal)
+                }
             )
         } else if (previewViewRef != null) {
             cameraAnalyzer.bindCamera(
@@ -226,7 +232,10 @@ fun DidbanScreen(
                 onLabelsDetected = { labels, snapshotProvider ->
                     viewModel.onRawLabelsDetected(labels, snapshotProvider)
                 },
-                onTorchStateChanged = { on -> viewModel.setTorchState(on) }
+                onTorchStateChanged = { on -> viewModel.setTorchState(on) },
+                onTelemetryChanged = { engine, thermal ->
+                    viewModel.updateVisionTelemetry(engine, thermal)
+                }
             )
         }
     }
@@ -287,6 +296,8 @@ fun DidbanScreen(
                 lastEmergencyStatus = lastEmergencyStatus,
                 capturedStorageStats = capturedStorageStats,
                 isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+                activeVisionEngineLabel = activeVisionEngineLabel,
+                isThermalThrottling = isThermalThrottling,
                 onDismiss = {
                     showSettingsSheet = false
                     lastInteractionTick++

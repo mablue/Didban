@@ -1,24 +1,26 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# R8 optimization & keep rules for Didban Vision
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+-keepattributes SourceFile,LineNumberTable
+-keepattributes *Annotation*
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Preserve @Keep annotated classes and members
+-keep class androidx.annotation.Keep
+-keep @androidx.annotation.Keep class * { *; }
+-keepclasseswithmembers class * {
+    @androidx.annotation.Keep <methods>;
+}
+-keepclasseswithmembers class * {
+    @androidx.annotation.Keep <fields>;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
-
+# Embedded offline eSpeak-NG 1.52.0 JNI bridge
 -keep class com.reecedunn.espeak.SpeechSynthesis { *; }
 -keep interface com.reecedunn.espeak.SpeechSynthesis$SynthReadyCallback { *; }
+
+# ONNX Runtime Android JNI classes
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+
+# CameraX / Camera2Interop reflection hooks
+-keep class androidx.camera.camera2.** { *; }
+-keepclassmembers class * extends androidx.camera.core.impl.Config$Option { *; }

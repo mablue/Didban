@@ -88,7 +88,7 @@ class PreferencesRepository(private val context: Context) {
                 it.id == prefs[Keys.STANDBY_TIMEOUT]
             } ?: UserPreferences.DEFAULT_STANDBY_TIMEOUT,
             autoMaxVolume = prefs[Keys.AUTO_MAX_VOLUME] ?: true,
-            allowEnglishFallback = prefs[Keys.ALLOW_ENGLISH_FALLBACK] ?: false,
+            allowEnglishFallback = prefs[Keys.ALLOW_ENGLISH_FALLBACK] ?: true,
             torchMode = TorchMode.entries.firstOrNull { it.id == prefs[Keys.TORCH_MODE] } ?: TorchMode.OFF,
             ttsEnginePreference = TtsEnginePreference.entries.firstOrNull {
                 it.id == prefs[Keys.TTS_ENGINE]

@@ -112,6 +112,8 @@ fun SettingsSheet(
     lastEmergencyStatus: String?,
     capturedStorageStats: CapturedStorageStats,
     isIgnoringBatteryOptimizations: Boolean,
+    activeVisionEngineLabel: String,
+    isThermalThrottling: Boolean,
     onDismiss: () -> Unit,
     onSetSpeechEnabled: (Boolean) -> Unit,
     onSetSpeechSpeed: (Float, Boolean) -> Unit,
@@ -255,6 +257,8 @@ fun SettingsSheet(
 
                             SettingsTab.MODEL -> CategoriesAndModelTabContent(
                                 preferences = preferences,
+                                activeVisionEngineLabel = activeVisionEngineLabel,
+                                isThermalThrottling = isThermalThrottling,
                                 onToggleCategory = onToggleCategory,
                                 onEnableAllCategories = onEnableAllCategories,
                                 onToggleIndividualLabel = onToggleIndividualLabel,
@@ -418,8 +422,8 @@ private fun SpeechTabContent(
         )
 
         ToggleRowCard(
-            title = "پشتیبانی انگلیسی در نبود فارسی",
-            subtitle = "خواندن نام انگلیسی در صورت نبود صدای فارسی سیستم",
+            title = "گویش فینگلیسی روی انگلیسی در نبود فارسی",
+            subtitle = "اگر موتور صوتی فارسی نداشته باشد، کلمات فارسی را فینگلیسی روی صدای انگلیسی می‌خواند",
             checked = preferences.allowEnglishFallback,
             onCheckedChange = onToggleEnglishFallback,
             testTag = "switch_english_fallback"
@@ -443,6 +447,8 @@ private fun SpeechTabContent(
 @Composable
 private fun CategoriesAndModelTabContent(
     preferences: UserPreferences,
+    activeVisionEngineLabel: String,
+    isThermalThrottling: Boolean,
     onToggleCategory: (ObjectCategory) -> Unit,
     onEnableAllCategories: () -> Unit,
     onToggleIndividualLabel: (ObjectCategory, String) -> Unit,
@@ -464,6 +470,8 @@ private fun CategoriesAndModelTabContent(
 
         ModelSettingsSection(
             preferences = preferences,
+            activeVisionEngineLabel = activeVisionEngineLabel,
+            isThermalThrottling = isThermalThrottling,
             onSetConfidenceThreshold = onSetConfidenceThreshold,
             onSetScanInterval = onSetScanInterval,
             onSetMaxLabelsToSpeak = onSetMaxLabelsToSpeak,

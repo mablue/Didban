@@ -126,9 +126,9 @@ fun PersianTtsMissingBanner(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "بسته صدای فارسی در موتور گفتار گوشی یافت نشد",
+                    text = "صدای فارسی سیستم یافت نشد (پخش با فینگلیسی روی انگلیسی)",
                     color = TextPrimary,
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
             }

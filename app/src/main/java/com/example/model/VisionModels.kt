@@ -171,7 +171,7 @@ data class UserPreferences(
     val keepScreenOn: Boolean = true,
     val standbyTimeout: StandbyTimeoutPreset = DEFAULT_STANDBY_TIMEOUT,
     val autoMaxVolume: Boolean = true,
-    val allowEnglishFallback: Boolean = false,
+    val allowEnglishFallback: Boolean = true,
     val torchMode: TorchMode = TorchMode.OFF,
     val ttsEnginePreference: TtsEnginePreference = TtsEnginePreference.ESPEAK_EMBEDDED,
     val alarmOnFirstDetection: Boolean = false,

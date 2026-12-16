@@ -68,6 +68,12 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
     )
     val isIgnoringBatteryOptimizations: StateFlow<Boolean> = _isIgnoringBatteryOptimizations.asStateFlow()
 
+    private val _activeVisionEngineLabel = MutableStateFlow("در حال آماده‌سازی بینایی...")
+    val activeVisionEngineLabel: StateFlow<String> = _activeVisionEngineLabel.asStateFlow()
+
+    private val _isThermalThrottling = MutableStateFlow(false)
+    val isThermalThrottling: StateFlow<Boolean> = _isThermalThrottling.asStateFlow()
+
     private var lastRawLabels: List<Pair<String, Float>> = emptyList()
 
     @Volatile
@@ -148,18 +154,27 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
             _lastEmergencyStatus.value = statusMessages.joinToString(" • ")
         }
 
-        val allowEnglish = ttsStatus.value == TtsStatus.PERSIAN_MISSING_DATA && prefs.allowEnglishFallback
-        val speechText = PersianLabelDictionary.buildSpeechText(
+        val displayPersian = PersianLabelDictionary.buildSpeechText(
             items = processed,
             maxLabelsToSpeak = prefs.maxLabelsToSpeak,
-            allowEnglishFallback = allowEnglish
+            useFinglish = false
         )
 
-        if (speechText.isNotBlank()) {
-            _lastSpokenText.value = speechText
+        if (displayPersian.isNotBlank()) {
+            _lastSpokenText.value = displayPersian
+            val useFinglish = ttsStatus.value == TtsStatus.PERSIAN_MISSING_DATA && prefs.allowEnglishFallback
+            val spokenPayload = if (useFinglish) {
+                PersianLabelDictionary.buildSpeechText(
+                    items = processed,
+                    maxLabelsToSpeak = prefs.maxLabelsToSpeak,
+                    useFinglish = true
+                )
+            } else {
+                displayPersian
+            }
             if (prefs.speechEnabled && !alarmJustTriggered) {
                 speechManager.speakText(
-                    text = speechText,
+                    text = spokenPayload,
                     allowEnglishFallback = prefs.allowEnglishFallback,
                     forceRepeat = false
                 )
@@ -212,21 +227,35 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val items = _detectedItems.value
-        val allowEnglish = ttsStatus.value == TtsStatus.PERSIAN_MISSING_DATA && prefs.allowEnglishFallback
-        val speechText = PersianLabelDictionary.buildSpeechText(
+        val displayPersian = PersianLabelDictionary.buildSpeechText(
             items = items,
             maxLabelsToSpeak = prefs.maxLabelsToSpeak,
-            allowEnglishFallback = allowEnglish
+            useFinglish = false
         )
 
-        if (speechText.isNotBlank()) {
-            _lastSpokenText.value = speechText
+        if (displayPersian.isNotBlank()) {
+            _lastSpokenText.value = displayPersian
+            val useFinglish = ttsStatus.value == TtsStatus.PERSIAN_MISSING_DATA && prefs.allowEnglishFallback
+            val spokenPayload = if (useFinglish) {
+                PersianLabelDictionary.buildSpeechText(
+                    items = items,
+                    maxLabelsToSpeak = prefs.maxLabelsToSpeak,
+                    useFinglish = true
+                )
+            } else {
+                displayPersian
+            }
             speechManager.speakText(
-                text = speechText,
+                text = spokenPayload,
                 allowEnglishFallback = prefs.allowEnglishFallback,
                 forceRepeat = true
             )
         }
+    }
+
+    fun updateVisionTelemetry(engineLabel: String, thermalThrottling: Boolean) {
+        _activeVisionEngineLabel.value = engineLabel
+        _isThermalThrottling.value = thermalThrottling
     }
 
     fun setSpeechEnabled(enabled: Boolean) {

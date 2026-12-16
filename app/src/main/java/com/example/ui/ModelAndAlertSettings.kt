@@ -87,6 +87,8 @@ import kotlin.math.roundToInt
 @Composable
 fun ModelSettingsSection(
     preferences: UserPreferences,
+    activeVisionEngineLabel: String,
+    isThermalThrottling: Boolean,
     onSetConfidenceThreshold: (Float) -> Unit,
     onSetScanInterval: (Long) -> Unit,
     onSetMaxLabelsToSpeak: (Int) -> Unit,
@@ -117,9 +119,9 @@ fun ModelSettingsSection(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "تنظیمات مدل بینایی (یولو)",
+                        text = "تنظیمات مدل بینایی (YOLOv8n)",
                         color = TextPrimary,
-                        fontSize = 15.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
@@ -146,6 +148,25 @@ fun ModelSettingsSection(
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
+            }
+
+            Surface(
+                color = if (isThermalThrottling) DangerRedContainer else SafeGreenDark.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, if (isThermalThrottling) WarningOrange else SafeGreen.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (isThermalThrottling) {
+                        "$activeVisionEngineLabel • محافظت حرارتی فعال (کاهش خودکار مصرف)"
+                    } else {
+                        "موتور فعال: $activeVisionEngineLabel • کنترل حرارت فعال"
+                    },
+                    color = if (isThermalThrottling) WarningOrange else SafeGreen,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                )
             }
 
             var confSlider by remember(preferences.confidenceThreshold) {

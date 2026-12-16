@@ -101,15 +101,14 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `mlkit acceleration analytics storage file is pre-created`() {
+    fun `yolov8n onnx model asset is bundled and valid`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        com.example.service.CameraObjectAnalyzer.ensureMlKitAccelerationStorage(context)
-
-        val storageFile = java.io.File(
-            java.io.File(context.filesDir, "com.google.mlkit.acceleration"),
-            "com.google.perception.acceleration_analytics_storage_v2."
-        )
-        assertTrue(storageFile.exists())
+        val assets = context.assets.list("")?.toSet() ?: emptySet()
+        assertTrue(assets.contains(com.example.service.Yolov8OnnxDetector.MODEL_ASSET_NAME))
+        val byteCount = context.assets.open(com.example.service.Yolov8OnnxDetector.MODEL_ASSET_NAME).use { input ->
+            input.readBytes().size
+        }
+        assertTrue("Expected yolov8n.onnx >= 1MB, got $byteCount bytes", byteCount >= 1_000_000)
     }
 
     @Test
@@ -273,6 +272,92 @@ class ExampleRobolectricTest {
         val ignoring = com.example.service.BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
         assertEquals(false, ignoring)
     }
+
+    @Test
+    fun `finglish fallback speaks phonetic persian words when persian tts is missing`() {
+        val raw = listOf(
+            "Person" to 0.96f,
+            "Table" to 0.90f,
+            "Chair" to 0.82f
+        )
+        val processed = PersianLabelDictionary.processLabels(
+            rawLabels = raw,
+            enabledCategories = ObjectCategory.entries.toSet(),
+            minConfidence = 0.50f
+        )
+
+        val persianDisplay = PersianLabelDictionary.buildSpeechText(processed, maxLabelsToSpeak = 3, useFinglish = false)
+        val finglishSpeech = PersianLabelDictionary.buildSpeechText(processed, maxLabelsToSpeak = 3, useFinglish = true)
+
+        assertEquals("شخص، میز، صندلی", persianDisplay)
+        assertEquals("shakhs, meez, sandali", finglishSpeech)
+        assertTrue(com.example.model.UserPreferences().allowEnglishFallback)
+        assertEquals("tashkhees fa-aal shod", PersianLabelDictionary.persianToFinglish("تشخیص فعال شد"))
+    }
+
+    @Test
+    fun `all 80 yolov8 coco classes map cleanly to persian labels`() {
+        val raw = com.example.service.Yolov8OnnxDetector.COCO_LABELS.mapIndexed { idx, label ->
+            label to (0.99f - idx * 0.001f)
+        }
+        val mapped = PersianLabelDictionary.processLabels(
+            rawLabels = raw,
+            enabledCategories = ObjectCategory.entries.toSet(),
+            minConfidence = 0.25f
+        )
+        // All 80 classes map cleanly (allowing exact Persian synonyms like 'میز' / 'لباس')
+        assertTrue("Expected nearly all COCO classes mapped, got ${mapped.size}", mapped.size >= 75)
+        raw.forEach { (cocoName, _) ->
+            val single = PersianLabelDictionary.processLabels(
+                rawLabels = listOf(cocoName to 0.90f),
+                enabledCategories = ObjectCategory.entries.toSet(),
+                minConfidence = 0.50f
+            )
+            assertTrue("Missing Persian translation for COCO class: $cocoName", single.size == 1)
+        }
+    }
+
+    @Test
+    fun `yolov8 decoder supports channels-first layout and class-wise NMS`() {
+        // Synthetic [1, 84, 3] tensor: two overlapping "person" boxes (class 0) + one "chair" box (class 56)
+        val numBoxes = 3
+        val channels = 84
+        val raw = FloatArray(channels * numBoxes)
+
+        // Box 0: person (cx=100, cy=100, w=80, h=120), score=0.92
+        raw[0 * numBoxes + 0] = 100f
+        raw[1 * numBoxes + 0] = 100f
+        raw[2 * numBoxes + 0] = 80f
+        raw[3 * numBoxes + 0] = 120f
+        raw[(4 + 0) * numBoxes + 0] = 0.92f
+
+        // Box 1: heavily overlapping person (should be suppressed by NMS), score=0.75
+        raw[0 * numBoxes + 1] = 102f
+        raw[1 * numBoxes + 1] = 102f
+        raw[2 * numBoxes + 1] = 80f
+        raw[3 * numBoxes + 1] = 120f
+        raw[(4 + 0) * numBoxes + 1] = 0.75f
+
+        // Box 2: chair (class 56), score=0.84
+        raw[0 * numBoxes + 2] = 400f
+        raw[1 * numBoxes + 2] = 300f
+        raw[2 * numBoxes + 2] = 100f
+        raw[3 * numBoxes + 2] = 100f
+        raw[(4 + 56) * numBoxes + 2] = 0.84f
+
+        val decoded = com.example.service.Yolov8OnnxDetector.decodeYolov8Output(
+            raw = raw,
+            shape = longArrayOf(1L, 84L, 3L),
+            minConfidence = 0.30f
+        )
+
+        assertEquals(2, decoded.size)
+        assertEquals("person", decoded[0].first)
+        assertEquals(0.92f, decoded[0].second, 0.001f)
+        assertEquals("chair", decoded[1].first)
+        assertEquals(0.84f, decoded[1].second, 0.001f)
+    }
 }
+
 
 

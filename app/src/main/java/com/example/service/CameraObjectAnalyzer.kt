@@ -3,8 +3,17 @@ package com.example.service
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
+import android.os.Build
+import android.os.PowerManager
+import android.util.Range
 import android.util.Size
 import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
@@ -19,12 +28,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.example.model.ModelResolutionPreset
 import com.example.model.TorchMode
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.label.ImageLabeler
-import com.google.mlkit.vision.label.ImageLabeling
-import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -32,6 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class CameraObjectAnalyzer(private val context: Context) {
 
     private var camera: Camera? = null
+    private var yolov8Detector: Yolov8OnnxDetector? = null
+    private var thermalListener: Any? = null
 
     @Volatile
     private var isTorchOn: Boolean = false
@@ -52,47 +58,97 @@ class CameraObjectAnalyzer(private val context: Context) {
     var scanIntervalMs: Long = 1000L
 
     @Volatile
+    private var thermalMultiplier: Int = 1
+
+    @Volatile
+    private var thermalForceTorchOff: Boolean = false
+
+    @Volatile
     private var lastAnalyzedTimestampMs: Long = 0L
 
     private var onTorchStateChangedCallback: ((Boolean) -> Unit)? = null
+    private var onTelemetryChangedCallback: ((String, Boolean) -> Unit)? = null
 
     private val isProcessingFrame = AtomicBoolean(false)
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    private val imageLabeler: ImageLabeler
+
+    val activeEngineLabel: String
+        get() = if (yolov8Detector != null) {
+            "YOLOv8n (آفلاین و بهینه)"
+        } else {
+            "مدل YOLOv8n یافت نشد"
+        }
 
     init {
-        ensureMlKitAccelerationStorage(context)
-        imageLabeler = ImageLabeling.getClient(
-            ImageLabelerOptions.Builder()
-                .setConfidenceThreshold(0.30f)
-                .build()
-        )
+        yolov8Detector = Yolov8OnnxDetector.tryLoad(context.applicationContext)
+        registerThermalObserver()
     }
 
+    @Suppress("NewApi")
+    private fun registerThermalObserver() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val listener = PowerManager.OnThermalStatusChangedListener { status ->
+                when {
+                    status >= PowerManager.THERMAL_STATUS_SEVERE -> {
+                        thermalMultiplier = 3
+                        thermalForceTorchOff = true
+                        setHardwareTorch(false)
+                        onTelemetryChangedCallback?.invoke(activeEngineLabel, true)
+                    }
+                    status >= PowerManager.THERMAL_STATUS_MODERATE -> {
+                        thermalMultiplier = 2
+                        thermalForceTorchOff = false
+                        onTelemetryChangedCallback?.invoke(activeEngineLabel, true)
+                    }
+                    else -> {
+                        thermalMultiplier = 1
+                        thermalForceTorchOff = false
+                        onTelemetryChangedCallback?.invoke(activeEngineLabel, false)
+                    }
+                }
+            }
+            pm.addThermalStatusListener(listener)
+            thermalListener = listener
+        } catch (_: Exception) {
+        }
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
     fun bindCamera(
         lifecycleOwner: LifecycleOwner,
         previewView: PreviewView?,
         modelResolution: ModelResolutionPreset = ModelResolutionPreset.STANDARD,
         onLabelsDetected: (List<Pair<String, Float>>, () -> ByteArray?) -> Unit,
         onTorchStateChanged: (Boolean) -> Unit = {},
+        onTelemetryChanged: (String, Boolean) -> Unit = { _, _ -> },
         onError: (String) -> Unit = {}
     ) {
         onTorchStateChangedCallback = onTorchStateChanged
+        onTelemetryChangedCallback = onTelemetryChanged
+        onTelemetryChanged(activeEngineLabel, thermalMultiplier > 1)
+
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
 
         cameraProviderFuture.addListener({
             try {
                 val cameraProvider = cameraProviderFuture.get()
-                val cameraSelector = when {
+                val lensFacing = when {
                     cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) ->
-                        CameraSelector.DEFAULT_BACK_CAMERA
+                        CameraSelector.LENS_FACING_BACK
                     cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) ->
-                        CameraSelector.DEFAULT_FRONT_CAMERA
+                        CameraSelector.LENS_FACING_FRONT
                     else -> {
                         onError("دوربینی روی دستگاه یافت نشد")
                         return@addListener
                     }
                 }
+                val cameraSelector = CameraSelector.Builder()
+                    .requireLensFacing(lensFacing)
+                    .build()
+
+                val lowHeatFpsRange = findLowPowerFpsRange(lensFacing)
 
                 val resolutionSelector = ResolutionSelector.Builder()
                     .setResolutionStrategy(
@@ -103,10 +159,12 @@ class CameraObjectAnalyzer(private val context: Context) {
                     )
                     .build()
 
-                val imageAnalysis = ImageAnalysis.Builder()
+                val analysisBuilder = ImageAnalysis.Builder()
                     .setResolutionSelector(resolutionSelector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
+
+                applyThermalCamera2Hints(analysisBuilder, lowHeatFpsRange)
+                val imageAnalysis = analysisBuilder.build()
 
                 imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
                     analyzeFrame(imageProxy, onLabelsDetected)
@@ -115,9 +173,10 @@ class CameraObjectAnalyzer(private val context: Context) {
                 cameraProvider.unbindAll()
 
                 camera = if (previewView != null) {
-                    val preview = Preview.Builder()
+                    val previewBuilder = Preview.Builder()
                         .setResolutionSelector(resolutionSelector)
-                        .build()
+                    applyThermalCamera2Hints(previewBuilder, lowHeatFpsRange)
+                    val preview = previewBuilder.build()
                         .also { it.setSurfaceProvider(previewView.surfaceProvider) }
 
                     cameraProvider.bindToLifecycle(
@@ -141,6 +200,56 @@ class CameraObjectAnalyzer(private val context: Context) {
         }, ContextCompat.getMainExecutor(context))
     }
 
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun <T> applyThermalCamera2Hints(
+        extensibleBuilder: androidx.camera.core.ExtendableBuilder<T>,
+        fpsRange: Range<Int>?
+    ) {
+        try {
+            val extender = Camera2Interop.Extender(extensibleBuilder)
+            if (fpsRange != null) {
+                // Capping sensor FPS (e.g. 8-15fps instead of 30fps) cuts camera ISP heat dramatically
+                extender.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extender.setStreamUseCase(
+                    CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_CALL.toLong()
+                )
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun findLowPowerFpsRange(targetLensFacing: Int): Range<Int>? {
+        return try {
+            val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return null
+            val camera2Facing = if (targetLensFacing == CameraSelector.LENS_FACING_FRONT) {
+                CameraCharacteristics.LENS_FACING_FRONT
+            } else {
+                CameraCharacteristics.LENS_FACING_BACK
+            }
+            for (id in manager.cameraIdList) {
+                val chars = manager.getCameraCharacteristics(id)
+                if (chars.get(CameraCharacteristics.LENS_FACING) != camera2Facing) continue
+                val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                    ?: continue
+                // Pick the lowest-heat range that runs cleanly at 8..15 FPS
+                val preferred = ranges
+                    .filter { it.upper in 10..15 }
+                    .minWithOrNull(compareBy<Range<Int>> { it.upper }.thenBy { it.lower })
+                if (preferred != null) return preferred
+
+                val moderate = ranges
+                    .filter { it.upper <= 24 }
+                    .minWithOrNull(compareBy<Range<Int>> { it.upper }.thenBy { it.lower })
+                if (moderate != null) return moderate
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun setTorchMode(mode: TorchMode) {
         currentTorchMode = mode
         darkFramesCount = 0
@@ -148,11 +257,14 @@ class CameraObjectAnalyzer(private val context: Context) {
     }
 
     private fun applyTorchMode(mode: TorchMode) {
+        if (thermalForceTorchOff) {
+            setHardwareTorch(false)
+            return
+        }
         when (mode) {
             TorchMode.OFF -> setHardwareTorch(false)
             TorchMode.ON -> setHardwareTorch(true)
             TorchMode.AUTO_DARK -> {
-                // Keep current state until next luminance reading, or turn off if paused
                 if (isPaused) setHardwareTorch(false)
             }
         }
@@ -160,7 +272,7 @@ class CameraObjectAnalyzer(private val context: Context) {
 
     private fun evaluateAutoDarkTorch(luminance: Double, nowMs: Long) {
         if (currentTorchMode != TorchMode.AUTO_DARK) return
-        if (isPaused) {
+        if (isPaused || thermalForceTorchOff) {
             setHardwareTorch(false)
             return
         }
@@ -177,7 +289,6 @@ class CameraObjectAnalyzer(private val context: Context) {
                 darkFramesCount = 0
             }
         } else {
-            // Avoid strobing: only turn off auto-torch if ambient environment becomes genuinely bright
             if (luminance > 165.0 && (nowMs - lastAutoTorchSwitchMs) > 4000L) {
                 lastAutoTorchSwitchMs = nowMs
                 setHardwareTorch(false)
@@ -213,7 +324,8 @@ class CameraObjectAnalyzer(private val context: Context) {
         onLabelsDetected: (List<Pair<String, Float>>, () -> ByteArray?) -> Unit
     ) {
         val now = System.currentTimeMillis()
-        if (isPaused || (now - lastAnalyzedTimestampMs) < scanIntervalMs) {
+        val effectiveInterval = maxOf(scanIntervalMs, scanIntervalMs * thermalMultiplier)
+        if (isPaused || (now - lastAnalyzedTimestampMs) < effectiveInterval) {
             imageProxy.close()
             return
         }
@@ -237,29 +349,34 @@ class CameraObjectAnalyzer(private val context: Context) {
             evaluateAutoDarkTorch(luminance, now)
         }
 
-        val inputImage = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+        val yolo = yolov8Detector
+        if (yolo == null) {
+            isProcessingFrame.set(false)
+            imageProxy.close()
+            return
+        }
 
-        imageLabeler.process(inputImage)
-            .addOnSuccessListener(analysisExecutor) { labels ->
-                val raw = labels.map { it.text to it.confidence }
-                onLabelsDetected(raw) {
-                    encodeImageProxyToJpeg(imageProxy)
+        try {
+            val upright = createUprightBitmap(imageProxy)
+            if (upright != null) {
+                val detections = yolo.detect(upright, minConfidence = 0.28f)
+                onLabelsDetected(detections) {
+                    compressBitmapToJpeg(upright)
                 }
+                upright.recycle()
             }
-            .addOnFailureListener(analysisExecutor) {
-                // Keep pipeline resilient on transient frame failure
-            }
-            .addOnCompleteListener(analysisExecutor) {
-                isProcessingFrame.set(false)
-                imageProxy.close()
-            }
+        } catch (_: Exception) {
+        } finally {
+            isProcessingFrame.set(false)
+            imageProxy.close()
+        }
     }
 
-    private fun encodeImageProxyToJpeg(imageProxy: ImageProxy): ByteArray? {
+    private fun createUprightBitmap(imageProxy: ImageProxy): Bitmap? {
         return try {
             val rawBitmap = imageProxy.toBitmap()
             val rotation = imageProxy.imageInfo.rotationDegrees
-            val uprightBitmap = if (rotation != 0) {
+            if (rotation != 0) {
                 val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
                 val rotated = Bitmap.createBitmap(
                     rawBitmap,
@@ -277,9 +394,15 @@ class CameraObjectAnalyzer(private val context: Context) {
             } else {
                 rawBitmap
             }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun compressBitmapToJpeg(bitmap: Bitmap): ByteArray? {
+        return try {
             val out = ByteArrayOutputStream()
-            uprightBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
-            uprightBitmap.recycle()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
             out.toByteArray()
         } catch (_: Exception) {
             null
@@ -323,29 +446,20 @@ class CameraObjectAnalyzer(private val context: Context) {
     }
 
     fun shutdown() {
-        try {
-            imageLabeler.close()
-        } catch (_: Exception) {
-        }
-        analysisExecutor.shutdown()
-    }
-
-    companion object {
-        internal fun ensureMlKitAccelerationStorage(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
-                val accelDir = File(context.filesDir, "com.google.mlkit.acceleration")
-                if (!accelDir.exists()) {
-                    accelDir.mkdirs()
-                }
-                val analyticsFile = File(
-                    accelDir,
-                    "com.google.perception.acceleration_analytics_storage_v2."
-                )
-                if (!analyticsFile.exists()) {
-                    analyticsFile.createNewFile()
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val listener = thermalListener as? PowerManager.OnThermalStatusChangedListener
+                if (pm != null && listener != null) {
+                    pm.removeThermalStatusListener(listener)
                 }
             } catch (_: Exception) {
             }
         }
+        try {
+            yolov8Detector?.close()
+        } catch (_: Exception) {
+        }
+        analysisExecutor.shutdown()
     }
 }
