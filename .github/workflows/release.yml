@@ -205,7 +205,8 @@ jobs:
               cp "$f" "$out"
 
               if [ -x "$APKSIGNER" ]; then
-                "$APKSIGNER" verify --print-certs "$out" | grep -E "Signer #1 certificate SHA-256"
+                CERT_INFO=$("$APKSIGNER" verify --print-certs "$out")
+                echo "$CERT_INFO" | grep -iE "SHA-256 digest:" || echo "$CERT_INFO"
               fi
 
               if [ -x "$AAPT2" ]; then
@@ -214,7 +215,8 @@ jobs:
                   echo "::error::${store_name} APK $out still contains ${forbidden_perm}!"
                   exit 1
                 fi
-                BADGING=$("$AAPT2" dump badging "$out" | head -n 1)
+                BADGING_ALL=$("$AAPT2" dump badging "$out")
+                BADGING=$(printf '%s\n' "$BADGING_ALL" | sed -n '1p')
                 echo "${store_name} verified [$abi]: $BADGING"
                 VC=$(echo "$BADGING" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p")
                 case "$abi" in
