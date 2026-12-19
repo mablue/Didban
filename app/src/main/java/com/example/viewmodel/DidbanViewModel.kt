@@ -18,6 +18,9 @@ import com.example.service.CapturedStorageStats
 import com.example.service.EmergencyActionManager
 import com.example.service.PersianLabelDictionary
 import com.example.service.PersianSpeechManager
+import android.graphics.Bitmap
+import com.example.model.CustomObjectSummary
+import com.example.service.CustomObjectDatabase
 import com.example.service.PhotoStorageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +36,7 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
     private val speechManager = PersianSpeechManager(application.applicationContext)
     private val emergencyManager = EmergencyActionManager(application.applicationContext)
     private val photoStorageManager = PhotoStorageManager(application.applicationContext)
+    val customObjectDatabase = CustomObjectDatabase(application.applicationContext)
 
     val preferences: StateFlow<UserPreferences> = prefsRepo.preferencesFlow.stateIn(
         scope = viewModelScope,
@@ -41,9 +45,17 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     val ttsStatus: StateFlow<TtsStatus> = speechManager.ttsStatus
+    val isUsingTalkBack: StateFlow<Boolean> = speechManager.isUsingTalkBack
     val isAlarmPlaying: StateFlow<Boolean> = emergencyManager.isAlarmPlaying
     val isCallSequenceActive: StateFlow<Boolean> = emergencyManager.isCallSequenceActive
     val capturedStorageStats: StateFlow<CapturedStorageStats> = photoStorageManager.storageStats
+    val customObjects: StateFlow<List<CustomObjectSummary>> = customObjectDatabase.summaries
+
+    private val _customTrainingStatus = MutableStateFlow<String?>(null)
+    val customTrainingStatus: StateFlow<String?> = _customTrainingStatus.asStateFlow()
+
+    private val _isTrainingCustomObject = MutableStateFlow(false)
+    val isTrainingCustomObject: StateFlow<Boolean> = _isTrainingCustomObject.asStateFlow()
 
     private val _detectedItems = MutableStateFlow<List<RecognizedItem>>(emptyList())
     val detectedItems: StateFlow<List<RecognizedItem>> = _detectedItems.asStateFlow()
@@ -56,6 +68,9 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _isTorchOn = MutableStateFlow(false)
     val isTorchOn: StateFlow<Boolean> = _isTorchOn.asStateFlow()
+
+    private val _useFrontCamera = MutableStateFlow(false)
+    val useFrontCamera: StateFlow<Boolean> = _useFrontCamera.asStateFlow()
 
     private val _firstDetectionTriggered = MutableStateFlow(false)
     val firstDetectionTriggered: StateFlow<Boolean> = _firstDetectionTriggered.asStateFlow()
@@ -73,6 +88,9 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _isThermalThrottling = MutableStateFlow(false)
     val isThermalThrottling: StateFlow<Boolean> = _isThermalThrottling.asStateFlow()
+
+    private val _cameraError = MutableStateFlow<String?>(null)
+    val cameraError: StateFlow<String?> = _cameraError.asStateFlow()
 
     private var lastRawLabels: List<Pair<String, Float>> = emptyList()
 
@@ -125,33 +143,45 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
             prefs.callOnFirstDetection
 
         var alarmJustTriggered = false
-        if (processed.isNotEmpty() && anyEmergencyEnabled && !_firstDetectionTriggered.value) {
-            _firstDetectionTriggered.value = true
+        if (processed.isNotEmpty() && anyEmergencyEnabled && _firstDetectionTriggered.compareAndSet(false, true)) {
             val firstSummary = processed.take(2).joinToString("، ") { it.labelFa }
-            val statusMessages = mutableListOf<String>()
+            val runAlarm = prefs.alarmOnFirstDetection
+            val runSms = prefs.smsOnFirstDetection
+            val runCall = prefs.callOnFirstDetection
+            val phoneRaw = prefs.emergencyPhoneNumber
 
-            if (prefs.alarmOnFirstDetection) {
+            if (runAlarm) {
                 emergencyManager.triggerLoudAlarm()
                 alarmJustTriggered = true
-                statusMessages.add("آلارم بلند فعال شد")
             }
-            if (prefs.smsOnFirstDetection) {
-                val (_, smsStatus) = emergencyManager.sendDirectSmsToAll(
-                    rawPhoneNumbers = prefs.emergencyPhoneNumber,
-                    detectedSummary = firstSummary
-                )
-                statusMessages.add(smsStatus)
-            }
-            if (prefs.callOnFirstDetection) {
-                val (_, callStatus) = emergencyManager.placeSequentialCall(
-                    rawPhoneNumbers = prefs.emergencyPhoneNumber,
-                    onStatusUpdate = { liveCallMsg ->
-                        _lastEmergencyStatus.value = liveCallMsg
+
+            viewModelScope.launch {
+                val statusMessages = mutableListOf<String>()
+                if (runAlarm) {
+                    statusMessages.add("آلارم بلند فعال شد")
+                }
+                if (runSms) {
+                    val smsResult = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        emergencyManager.sendDirectSmsToAll(
+                            rawPhoneNumbers = phoneRaw,
+                            detectedSummary = firstSummary
+                        )
                     }
-                )
-                statusMessages.add(callStatus)
+                    statusMessages.add(smsResult.second)
+                }
+                if (runCall) {
+                    val (_, callStatus) = emergencyManager.placeSequentialCall(
+                        rawPhoneNumbers = phoneRaw,
+                        onStatusUpdate = { liveCallMsg ->
+                            _lastEmergencyStatus.value = liveCallMsg
+                        }
+                    )
+                    statusMessages.add(callStatus)
+                }
+                if (statusMessages.isNotEmpty()) {
+                    _lastEmergencyStatus.value = statusMessages.joinToString(" • ")
+                }
             }
-            _lastEmergencyStatus.value = statusMessages.joinToString(" • ")
         }
 
         val displayPersian = PersianLabelDictionary.buildSpeechText(
@@ -196,19 +226,39 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
     fun togglePause() {
         val pausedNow = !_isPaused.value
         _isPaused.value = pausedNow
+        val fallback = preferences.value.allowEnglishFallback
         if (pausedNow) {
             speechManager.stop()
             if (preferences.value.speechEnabled) {
                 speechManager.speakText(
                     text = "متوقف شد",
-                    allowEnglishFallback = false,
+                    allowEnglishFallback = fallback,
                     forceRepeat = true
                 )
             }
         } else if (preferences.value.speechEnabled) {
             speechManager.speakText(
                 text = "تشخیص فعال شد",
-                allowEnglishFallback = false,
+                allowEnglishFallback = fallback,
+                forceRepeat = true
+            )
+        }
+    }
+
+    fun toggleCameraLens() {
+        val nextFront = !_useFrontCamera.value
+        _useFrontCamera.value = nextFront
+        if (nextFront) {
+            _isTorchOn.value = false
+        }
+        val prefs = preferences.value
+        if (prefs.speechEnabled) {
+            val msg = if (nextFront) "دوربین سلفی" else "دوربین اصلی"
+            val useFinglish = ttsStatus.value == TtsStatus.PERSIAN_MISSING_DATA && prefs.allowEnglishFallback
+            val payload = if (useFinglish) PersianLabelDictionary.persianToFinglish(msg) else msg
+            speechManager.speakText(
+                text = payload,
+                allowEnglishFallback = prefs.allowEnglishFallback,
                 forceRepeat = true
             )
         }
@@ -220,7 +270,7 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         if (prefs.enabledCategories.isEmpty()) {
             speechManager.speakText(
                 text = "هیچ دسته‌ای فعال نیست",
-                allowEnglishFallback = false,
+                allowEnglishFallback = prefs.allowEnglishFallback,
                 forceRepeat = true
             )
             return
@@ -253,9 +303,105 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun speakSingleLabel(labelFa: String) {
+        val prefs = preferences.value
+        val clean = labelFa.trim()
+        if (clean.isEmpty()) return
+        _lastSpokenText.value = clean
+        if (!prefs.speechEnabled) return
+        val useFinglish = ttsStatus.value == TtsStatus.PERSIAN_MISSING_DATA && prefs.allowEnglishFallback
+        val payload = if (useFinglish) {
+            PersianLabelDictionary.persianToFinglish(clean)
+        } else {
+            clean
+        }
+        speechManager.speakText(
+            text = payload,
+            allowEnglishFallback = prefs.allowEnglishFallback,
+            forceRepeat = true
+        )
+    }
+
     fun updateVisionTelemetry(engineLabel: String, thermalThrottling: Boolean) {
         _activeVisionEngineLabel.value = engineLabel
         _isThermalThrottling.value = thermalThrottling
+    }
+
+    fun updateCameraError(message: String?) {
+        _cameraError.value = message
+    }
+
+    fun trainCustomObjectFromBitmap(
+        labelFa: String,
+        bitmap: Bitmap,
+        targetId: String? = null
+    ) {
+        val cleanName = labelFa.trim()
+        if (cleanName.isBlank()) {
+            _customTrainingStatus.value = "ابتدا یک نام فارسی برای شیء وارد کنید"
+            try {
+                bitmap.recycle()
+            } catch (_: Exception) {
+            }
+            return
+        }
+
+        _isTrainingCustomObject.value = true
+        _customTrainingStatus.value = "در حال ساخت نمونه‌های چرخیده‌شده، برش‌خورده و تغییر نور..."
+
+        viewModelScope.launch(Dispatchers.Default) {
+            val result = try {
+                customObjectDatabase.trainFromPhoto(
+                    labelFa = cleanName,
+                    photo = bitmap,
+                    targetId = targetId
+                )
+            } catch (_: Exception) {
+                null
+            } finally {
+                try {
+                    bitmap.recycle()
+                } catch (_: Exception) {
+                }
+            }
+
+            if (result != null) {
+                val (summary, augNames) = result
+                // Ensure CUSTOM category is enabled so the newly trained object is immediately detectable
+                if (ObjectCategory.CUSTOM !in preferences.value.enabledCategories) {
+                    prefsRepo.setEnabledCategories(preferences.value.enabledCategories + ObjectCategory.CUSTOM)
+                }
+                _customTrainingStatus.value =
+                    "«${summary.labelFa}» با ${summary.sourcePhotoCount} عکس و ${summary.augmentedSampleCount} نمونه آموزشی ذخیره شد (${augNames.size} افکت جدید)."
+                if (preferences.value.speechEnabled) {
+                    speechManager.speakText(
+                        text = "${summary.labelFa} به حافظه دیدبان اضافه شد",
+                        allowEnglishFallback = preferences.value.allowEnglishFallback,
+                        forceRepeat = true
+                    )
+                }
+            } else {
+                _customTrainingStatus.value = "خطا در پردازش عکس برای آموزش شیء"
+            }
+            _isTrainingCustomObject.value = false
+        }
+    }
+
+    fun setCustomObjectEnabled(id: String, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            customObjectDatabase.setEnabled(id, enabled)
+        }
+    }
+
+    fun deleteCustomObject(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            customObjectDatabase.deleteObject(id)
+        }
+        _customTrainingStatus.value = "شیء انتخاب‌شده از دیتابیس حذف شد"
+    }
+
+    fun clearCustomTrainingStatus() {
+        _customTrainingStatus.value = null
     }
 
     fun setSpeechEnabled(enabled: Boolean) {
@@ -267,21 +413,33 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             speechManager.speakText(
                 text = "گویش صوتی فعال شد",
-                allowEnglishFallback = false,
+                allowEnglishFallback = preferences.value.allowEnglishFallback,
                 forceRepeat = true
             )
         }
     }
 
-    fun toggleCategory(category: ObjectCategory) {
+    fun toggleCategory(category: ObjectCategory, announce: Boolean = false) {
         val current = preferences.value.enabledCategories
-        val updated = if (category in current) {
-            current - category
-        } else {
+        val willEnable = category !in current
+        val updated = if (willEnable) {
             current + category
+        } else {
+            current - category
         }
         viewModelScope.launch {
             prefsRepo.setEnabledCategories(updated)
+        }
+        if (announce && preferences.value.speechEnabled) {
+            val prefs = preferences.value
+            val msg = if (willEnable) "${category.shortTitleFa} روشن شد" else "${category.shortTitleFa} خاموش شد"
+            val useFinglish = ttsStatus.value == TtsStatus.PERSIAN_MISSING_DATA && prefs.allowEnglishFallback
+            val payload = if (useFinglish) PersianLabelDictionary.persianToFinglish(msg) else msg
+            speechManager.speakText(
+                text = payload,
+                allowEnglishFallback = prefs.allowEnglishFallback,
+                forceRepeat = true
+            )
         }
     }
 
@@ -333,7 +491,7 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         if (testAfterUpdate) {
             speechManager.speakText(
                 text = "تست سرعت گفتار دیدبان",
-                allowEnglishFallback = false,
+                allowEnglishFallback = preferences.value.allowEnglishFallback,
                 forceRepeat = true
             )
         }
@@ -370,7 +528,7 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         if (preferences.value.speechEnabled) {
             speechManager.speakText(
                 text = "تنظیمات مدل به حالت پیش‌فرض بازگشت",
-                allowEnglishFallback = false,
+                allowEnglishFallback = preferences.value.allowEnglishFallback,
                 forceRepeat = true
             )
         }
@@ -430,7 +588,7 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         if (preferences.value.speechEnabled) {
             speechManager.speakText(
                 text = "هشدار اولین تشخیص دوباره آماده شد",
-                allowEnglishFallback = false,
+                allowEnglishFallback = preferences.value.allowEnglishFallback,
                 forceRepeat = true
             )
         }
@@ -452,7 +610,7 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 "روشن نگه داشتن دائمی صفحه غیرفعال شد"
             }
-            speechManager.speakText(msg, allowEnglishFallback = false, forceRepeat = true)
+            speechManager.speakText(msg, allowEnglishFallback = preferences.value.allowEnglishFallback, forceRepeat = true)
         }
     }
 
@@ -463,7 +621,7 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         if (preferences.value.speechEnabled) {
             speechManager.speakText(
                 text = "زمان استندبای: ${timeout.titleFa}",
-                allowEnglishFallback = false,
+                allowEnglishFallback = preferences.value.allowEnglishFallback,
                 forceRepeat = true
             )
         }
@@ -481,7 +639,7 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         if (enabled && preferences.value.speechEnabled) {
             speechManager.speakText(
                 text = "ذخیره خودکار عکس هنگام تشخیص فعال شد",
-                allowEnglishFallback = false,
+                allowEnglishFallback = preferences.value.allowEnglishFallback,
                 forceRepeat = true
             )
         }
@@ -494,7 +652,7 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         if (preferences.value.speechEnabled) {
             speechManager.speakText(
                 text = "عکس‌های ذخیره‌شده پاک شدند",
-                allowEnglishFallback = false,
+                allowEnglishFallback = preferences.value.allowEnglishFallback,
                 forceRepeat = true
             )
         }
@@ -519,19 +677,19 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (speakConfirmation && preferences.value.speechEnabled) {
             val msg = when (mode) {
-                TorchMode.OFF -> "فلش همیشه خاموش"
-                TorchMode.AUTO_DARK -> "فلش خودکار در تاریکی شدید"
-                TorchMode.ON -> "فلش همیشه روشن"
+                TorchMode.OFF -> "فلش خاموش"
+                TorchMode.AUTO_DARK -> "فلش خودکار"
+                TorchMode.ON -> "فلش روشن"
             }
-            speechManager.speakText(msg, allowEnglishFallback = false, forceRepeat = true)
+            speechManager.speakText(msg, allowEnglishFallback = preferences.value.allowEnglishFallback, forceRepeat = true)
         }
     }
 
     fun cycleTorchMode() {
         val next = when (preferences.value.torchMode) {
-            TorchMode.OFF -> TorchMode.AUTO_DARK
             TorchMode.AUTO_DARK -> TorchMode.ON
             TorchMode.ON -> TorchMode.OFF
+            TorchMode.OFF -> TorchMode.AUTO_DARK
         }
         setTorchMode(next, speakConfirmation = true)
     }
@@ -547,10 +705,15 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (preferences.value.speechEnabled) {
             val msg = when (engine) {
+                TtsEnginePreference.TALKBACK_AUTO -> if (speechManager.isTalkBackActive()) {
+                    "هماهنگ با تاک‌بک فعال شد"
+                } else {
+                    "حالت خودکار تاک‌بک و فارسی داخلی فعال شد"
+                }
                 TtsEnginePreference.ESPEAK_EMBEDDED -> "موتور داخلی فارسی فعال شد"
                 TtsEnginePreference.ANDROID_SYSTEM -> "موتور گفتار سیستم اندروید انتخاب شد"
             }
-            speechManager.speakText(msg, allowEnglishFallback = false, forceRepeat = true)
+            speechManager.speakText(msg, allowEnglishFallback = preferences.value.allowEnglishFallback, forceRepeat = true)
         }
     }
 

@@ -1,47 +1,40 @@
 package com.example.ui
 
+import android.graphics.BitmapFactory
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.BatteryAlert
-import androidx.compose.material.icons.filled.BatterySaver
-import androidx.compose.material.icons.filled.CallEnd
-import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.NightlightRound
-import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.NightlightRound
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -52,7 +45,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,8 +53,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -103,59 +100,70 @@ fun PersianTtsMissingBanner(
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = DangerRedContainer),
-        border = BorderStroke(1.5.dp, DangerRed),
-        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(2.dp, DangerRed),
+        shape = RoundedCornerShape(20.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Warning,
+                    imageVector = Icons.Rounded.Warning,
                     contentDescription = null,
                     tint = AmberPrimary,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(30.dp)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "صدای فارسی سیستم یافت نشد (پخش با فینگلیسی روی انگلیسی)",
+                    text = "صدای فارسی نصب نیست",
                     color = TextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Black
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Button(
                     onClick = onInstallPersianVoice,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = AmberPrimary,
                         contentColor = Color.Black
                     ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
-                        .height(48.dp)
+                        .weight(1f)
+                        .height(54.dp)
                         .testTag("btn_install_tts")
                 ) {
-                    Text("نصب صدا", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("نصب صدا", fontSize = 16.sp, fontWeight = FontWeight.Black)
                 }
-                IconButton(
+                OutlinedButton(
                     onClick = onRefreshTts,
+                    border = BorderStroke(1.5.dp, TextPrimary.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
-                        .size(48.dp)
+                        .height(54.dp)
                         .testTag("btn_refresh_tts")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Refresh,
+                        imageVector = Icons.Rounded.Refresh,
                         contentDescription = "بررسی مجدد صدای فارسی",
-                        tint = TextPrimary
+                        tint = TextPrimary,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
@@ -174,40 +182,38 @@ fun EmergencyStatusBanner(
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = DangerRedContainer),
-        border = BorderStroke(1.5.dp, if (isAlarmPlaying || isCallSequenceActive) DangerRed else WarningOrange),
-        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(2.5.dp, if (isAlarmPlaying || isCallSequenceActive) DangerRed else WarningOrange),
+        shape = RoundedCornerShape(20.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .semantics {
-                liveRegion = LiveRegionMode.Assertive
-            }
+            .semantics { liveRegion = LiveRegionMode.Assertive }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.NotificationsActive,
+                    imageVector = Icons.Rounded.NotificationsActive,
                     contentDescription = null,
                     tint = if (isAlarmPlaying) DangerRed else AmberPrimary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(28.dp)
                 )
                 Text(
                     text = statusText,
                     color = TextPrimary,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Black
                 )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (isAlarmPlaying) {
                     Button(
@@ -216,14 +222,15 @@ fun EmergencyStatusBanner(
                             containerColor = DangerRed,
                             contentColor = TextPrimary
                         ),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .height(56.dp)
                             .testTag("btn_stop_alarm")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("قطع آلارم", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        Icon(Icons.AutoMirrored.Rounded.VolumeOff, contentDescription = null, modifier = Modifier.size(22.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("قطع آژیر", fontSize = 15.sp, fontWeight = FontWeight.Black)
                     }
                 }
                 if (isCallSequenceActive) {
@@ -233,27 +240,29 @@ fun EmergencyStatusBanner(
                             containerColor = WarningOrange,
                             contentColor = Color.Black
                         ),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .height(56.dp)
                             .testTag("btn_stop_call_seq")
                     ) {
-                        Icon(Icons.Default.CallEnd, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("توقف تماس", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        Icon(Icons.Rounded.CallEnd, contentDescription = null, modifier = Modifier.size(22.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("قطع تماس", fontSize = 15.sp, fontWeight = FontWeight.Black)
                     }
                 }
                 OutlinedButton(
                     onClick = onRearm,
-                    border = BorderStroke(1.dp, SafeGreen),
+                    border = BorderStroke(1.5.dp, SafeGreen),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .height(56.dp)
                         .testTag("btn_rearm_alert")
                 ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, tint = SafeGreen, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("آماده‌باش مجدد", color = SafeGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = SafeGreen, modifier = Modifier.size(22.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("آماده", color = SafeGreen, fontSize = 15.sp, fontWeight = FontWeight.Black)
                 }
             }
         }
@@ -264,123 +273,99 @@ fun EmergencyStatusBanner(
 fun CameraViewportCard(
     hasCameraPermission: Boolean,
     batterySaverHidePreview: Boolean,
-    isPaused: Boolean,
-    resolutionLabel: String,
     onPreviewReady: (PreviewView) -> Unit,
-    onRequestPermission: () -> Unit,
-    onTapRepeat: () -> Unit
+    onRequestPermission: () -> Unit
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "sonar_pulse")
-    val radarPhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "radar_wave"
-    )
+    val haptics = LocalHapticFeedback.current
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(172.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(SurfaceElevated, SurfaceDark)
-                )
-            )
+            .height(224.dp)
+            .clip(RoundedCornerShape(26.dp))
+            .background(SurfaceDark)
             .border(
-                width = 1.dp,
-                color = if (isPaused) SurfaceBorder else RadarCyan.copy(alpha = 0.45f),
-                shape = RoundedCornerShape(22.dp)
+                width = 3.dp,
+                color = if (!hasCameraPermission) AmberPrimary else SafeGreen,
+                shape = RoundedCornerShape(26.dp)
             )
-            .clickable(enabled = hasCameraPermission, onClick = onTapRepeat)
             .semantics {
                 contentDescription = if (hasCameraPermission) {
-                    "نمای دوربین. برای خواندن دوباره اشیاء روبرو ضربه بزنید"
+                    "نمای دوربین زنده"
                 } else {
-                    "نیاز به دسترسی دوربین"
+                    "نیاز به اجازه دوربین"
                 }
             }
-            .testTag("viewport_tap_repeat"),
+            .testTag("camera_viewport_card"),
         contentAlignment = Alignment.Center
     ) {
         if (!hasCameraPermission) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(16.dp)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(14.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.CameraAlt,
-                    contentDescription = null,
-                    tint = AmberPrimary,
-                    modifier = Modifier.size(34.dp)
-                )
-                Text(
-                    text = stringResource(R.string.camera_permission_required),
-                    color = TextPrimary,
-                    fontSize = 13.5.sp,
-                    textAlign = TextAlign.Center
+                Image(
+                    painter = painterResource(id = R.drawable.img_didban_camera_guide_1797689232046),
+                    contentDescription = "راهنمای گرفتن گوشی به سمت اشیاء",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
                 )
                 Button(
-                    onClick = onRequestPermission,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onRequestPermission()
+                    },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = AmberPrimary,
                         contentColor = Color.Black
                     ),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
-                        .height(48.dp)
+                        .fillMaxWidth()
+                        .height(56.dp)
                         .testTag("btn_grant_camera")
                 ) {
-                    Text(stringResource(R.string.grant_permission), fontWeight = FontWeight.ExtraBold)
+                    Icon(
+                        imageVector = Icons.Rounded.CameraAlt,
+                        contentDescription = null,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "روشن کردن دوربین",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Black
+                    )
                 }
             }
         } else if (batterySaverHidePreview) {
-            // Animated sonar wave Canvas when preview is hidden
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width / 2f, size.height / 2f)
-                val maxRadius = size.minDimension * 0.46f
-                if (!isPaused) {
-                    drawCircle(
-                        color = SafeGreen.copy(alpha = (1f - radarPhase) * 0.35f),
-                        radius = maxRadius * (0.25f + 0.75f * radarPhase),
-                        center = center,
-                        style = Stroke(width = 3f)
-                    )
-                }
-                drawCircle(
-                    color = SafeGreen.copy(alpha = 0.18f),
-                    radius = maxRadius * 0.55f,
-                    center = center,
-                    style = Stroke(width = 1.5f)
-                )
-            }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(16.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.BatterySaver,
-                    contentDescription = null,
-                    tint = SafeGreen,
-                    modifier = Modifier.size(36.dp)
+                Image(
+                    painter = painterResource(id = R.drawable.img_didban_listening_1797689235325),
+                    contentDescription = "در حال دیدن و خواندن",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .size(116.dp)
+                        .clip(RoundedCornerShape(20.dp))
                 )
                 Text(
-                    text = if (isPaused) "حالت ذخیره باتری (اسکن متوقف)"
-                    else "حالت ذخیره باتری فعال — اسکن زنده با مصرف کم",
-                    color = TextPrimary,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-                Text(
-                    text = stringResource(R.string.tap_to_repeat),
-                    color = AmberPrimary,
-                    fontSize = 12.sp
+                    text = "دارم می‌بینم",
+                    color = SafeGreen,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier.weight(1f)
                 )
             }
         } else {
@@ -392,41 +377,19 @@ fun CameraViewportCard(
                 },
                 modifier = Modifier.fillMaxSize()
             )
-            // Sleek scanner corner reticle overlay
+            // High-contrast corner frame so low-vision users clearly see camera center
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val inset = 16.dp.toPx()
-                val arm = 22.dp.toPx()
-                val stroke = 2.8.dp.toPx()
-                val reticleColor = if (isPaused) TextMuted else AmberPrimary
-                // Top-left
-                drawLine(reticleColor, Offset(inset, inset), Offset(inset + arm, inset), stroke, StrokeCap.Round)
-                drawLine(reticleColor, Offset(inset, inset), Offset(inset, inset + arm), stroke, StrokeCap.Round)
-                // Top-right
-                drawLine(reticleColor, Offset(size.width - inset, inset), Offset(size.width - inset - arm, inset), stroke, StrokeCap.Round)
-                drawLine(reticleColor, Offset(size.width - inset, inset), Offset(size.width - inset, inset + arm), stroke, StrokeCap.Round)
-                // Bottom-left
-                drawLine(reticleColor, Offset(inset, size.height - inset), Offset(inset + arm, size.height - inset), stroke, StrokeCap.Round)
-                drawLine(reticleColor, Offset(inset, size.height - inset), Offset(inset, size.height - inset - arm), stroke, StrokeCap.Round)
-                // Bottom-right
-                drawLine(reticleColor, Offset(size.width - inset, size.height - inset), Offset(size.width - inset - arm, size.height - inset), stroke, StrokeCap.Round)
-                drawLine(reticleColor, Offset(size.width - inset, size.height - inset), Offset(size.width - inset, size.height - inset - arm), stroke, StrokeCap.Round)
-            }
-
-            Surface(
-                color = SurfaceDark.copy(alpha = 0.82f),
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(1.dp, SurfaceBorder),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(10.dp)
-            ) {
-                Text(
-                    text = "$resolutionLabel  •  ${stringResource(R.string.tap_to_repeat)}",
-                    color = AmberSoft,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                )
+                val inset = 18.dp.toPx()
+                val arm = 28.dp.toPx()
+                val stroke = 4.dp.toPx()
+                drawLine(AmberPrimary, Offset(inset, inset), Offset(inset + arm, inset), stroke, StrokeCap.Round)
+                drawLine(AmberPrimary, Offset(inset, inset), Offset(inset, inset + arm), stroke, StrokeCap.Round)
+                drawLine(AmberPrimary, Offset(size.width - inset, inset), Offset(size.width - inset - arm, inset), stroke, StrokeCap.Round)
+                drawLine(AmberPrimary, Offset(size.width - inset, inset), Offset(size.width - inset, inset + arm), stroke, StrokeCap.Round)
+                drawLine(AmberPrimary, Offset(inset, size.height - inset), Offset(inset + arm, size.height - inset), stroke, StrokeCap.Round)
+                drawLine(AmberPrimary, Offset(inset, size.height - inset), Offset(inset, size.height - inset - arm), stroke, StrokeCap.Round)
+                drawLine(AmberPrimary, Offset(size.width - inset, size.height - inset), Offset(size.width - inset - arm, size.height - inset), stroke, StrokeCap.Round)
+                drawLine(AmberPrimary, Offset(size.width - inset, size.height - inset), Offset(size.width - inset, size.height - inset - arm), stroke, StrokeCap.Round)
             }
         }
     }
@@ -437,38 +400,42 @@ fun SpokenPhraseCard(
     spokenText: String,
     speechEnabled: Boolean,
     hasEnabledCategories: Boolean,
-    onTapRepeat: () -> Unit
+    isUsingTalkBack: Boolean = false
 ) {
+    val hasSpoken = hasEnabledCategories && spokenText.isNotBlank()
+
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(24.dp),
         border = BorderStroke(
-            width = 1.5.dp,
-            color = if (speechEnabled) AmberPrimary.copy(alpha = 0.85f) else SurfaceBorder
+            width = 2.5.dp,
+            color = when {
+                !speechEnabled -> DangerRed
+                hasSpoken -> AmberPrimary
+                else -> RadarCyan.copy(alpha = 0.7f)
+            }
         ),
         color = Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .heightIn(min = 96.dp)
+            .clip(RoundedCornerShape(24.dp))
             .background(
                 Brush.horizontalGradient(
-                    colors = if (speechEnabled) {
-                        listOf(SurfaceElevated, AmberContainer.copy(alpha = 0.55f))
-                    } else {
-                        listOf(SurfaceElevated, SurfaceDark)
+                    colors = when {
+                        !speechEnabled -> listOf(SurfaceElevated, DangerRedContainer.copy(alpha = 0.55f))
+                        hasSpoken -> listOf(SurfaceElevated, AmberContainer.copy(alpha = 0.72f))
+                        else -> listOf(SurfaceElevated, SurfaceDark)
                     }
                 )
             )
-            .clickable(onClick = onTapRepeat)
             .semantics(mergeDescendants = true) {
-                role = Role.Button
-                if (spokenText.isNotBlank()) {
+                if (hasSpoken && !isUsingTalkBack) {
                     liveRegion = LiveRegionMode.Polite
                 }
-                stateDescription = if (speechEnabled) "گویش فعال" else "بی‌صدا"
-                contentDescription = if (spokenText.isNotBlank()) {
-                    "موارد شناسایی‌شده: $spokenText. وضعیت صدا: ${if (speechEnabled) "فعال" else "غیرفعال"}. برای خواندن دوباره ضربه بزنید"
+                contentDescription = if (hasSpoken) {
+                    "الان می‌بینم: $spokenText"
                 } else {
-                    "وضعیت صدا: ${if (speechEnabled) "فعال" else "غیرفعال"}"
+                    "دوربین را به سمت محیط بگیرید"
                 }
             }
             .testTag("spoken_phrase_card")
@@ -476,105 +443,60 @@ fun SpokenPhraseCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Surface(
-                color = if (speechEnabled) AmberPrimary else SurfaceVariantDark,
-                shape = CircleShape,
-                modifier = Modifier.size(44.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (speechEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                        contentDescription = null,
-                        tint = if (speechEnabled) Color.Black else DangerRed,
-                        modifier = Modifier.size(22.dp)
-                    )
+            if (hasSpoken && speechEnabled) {
+                Surface(
+                    color = AmberPrimary,
+                    shape = CircleShape,
+                    modifier = Modifier.size(58.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                            contentDescription = null,
+                            tint = Color.Black,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
                 }
+            } else {
+                Image(
+                    painter = painterResource(
+                        id = if (!speechEnabled) R.drawable.img_didban_paused_1797689235272
+                        else R.drawable.img_didban_listening_1797689235325
+                    ),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(62.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                )
             }
+
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = when {
-                        !hasEnabledCategories -> "هیچ دسته‌ای انتخاب نشده است"
-                        spokenText.isNotBlank() -> spokenText
-                        else -> "دوربین را به سمت محیط بگیرید..."
+                        !hasEnabledCategories -> "یک گروه روشن کن"
+                        hasSpoken -> spokenText
+                        else -> "دوربین را بگیر"
                     },
                     color = TextPrimary,
-                    fontSize = 20.sp,
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.Black,
-                    lineHeight = 28.sp,
+                    lineHeight = 34.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (!speechEnabled) {
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "حالت بی‌صدا (گویش غیرفعال)",
+                        text = "صدا خاموش است",
                         color = DangerRed,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun QuickCategoryRow(
-    enabledCategories: Set<ObjectCategory>,
-    onToggleCategory: (ObjectCategory) -> Unit
-) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics {
-                contentDescription = "فیلتر سریع دسته‌بندی اشیاء، ${enabledCategories.size} از ${ObjectCategory.entries.size} دسته فعال"
-            }
-    ) {
-        ObjectCategory.entries.forEach { category ->
-            val enabled = category in enabledCategories
-            Surface(
-                color = if (enabled) SafeGreenDark else SurfaceDark,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (enabled) SafeGreen else SurfaceBorder
-                ),
-                modifier = Modifier
-                    .height(48.dp)
-                    .clickable { onToggleCategory(category) }
-                    .semantics(mergeDescendants = true) {
-                        role = Role.Switch
-                        stateDescription = if (enabled) "فعال" else "غیرفعال"
-                        contentDescription = "دسته ${category.titleFa}، وضعیت: ${if (enabled) "فعال" else "غیرفعال"}. برای تغییر ضربه بزنید"
-                    }
-                    .testTag("chip_cat_${category.id}")
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 10.dp)
-                ) {
-                    if (enabled) {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = null,
-                            tint = SafeGreen,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
-                    Text(
-                        text = category.shortTitleFa,
-                        color = if (enabled) TextPrimary else TextMuted,
-                        fontSize = 12.sp,
-                        fontWeight = if (enabled) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold
                     )
                 }
             }
@@ -585,91 +507,281 @@ fun QuickCategoryRow(
 @Composable
 fun DetectedItemRow(
     rank: Int,
-    item: RecognizedItem
+    item: RecognizedItem,
+    customThumbnailPath: String? = null,
+    onTapSpeak: () -> Unit
 ) {
+    val haptics = LocalHapticFeedback.current
+    val visual = item.category.visual()
+    val thumbBitmap = remember(customThumbnailPath) {
+        customThumbnailPath?.let { path ->
+            try {
+                BitmapFactory.decodeFile(path)?.asImageBitmap()
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+    val barCount = when {
+        item.confidence >= 0.78f -> 3
+        item.confidence >= 0.58f -> 2
+        else -> 1
+    }
+
     Surface(
         color = SurfaceElevated,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(22.dp),
         border = BorderStroke(
-            width = if (rank == 1) 1.5.dp else 1.dp,
-            color = if (rank == 1) AmberPrimary.copy(alpha = 0.85f) else SurfaceBorder
+            width = if (rank == 1) 2.5.dp else 1.5.dp,
+            color = if (rank == 1) AmberPrimary else visual.accentColor.copy(alpha = 0.65f)
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .semantics {
-                contentDescription = "$rank. ${item.labelFa}، دسته ${item.category.titleFa}، اطمینان ${(item.confidence * 100).toInt()} درصد"
+            .heightIn(min = 82.dp)
+            .clickable {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onTapSpeak()
             }
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = "${item.labelFa}. برای شنیدن نام ضربه بزنید"
+            }
+            .testTag("detected_item_${rank}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f)
-            ) {
+            // Big photo thumbnail (for custom trained objects) OR large color-coded category picture icon
+            if (thumbBitmap != null) {
+                Image(
+                    bitmap = thumbBitmap,
+                    contentDescription = item.labelFa,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(58.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(2.dp, visual.accentColor, RoundedCornerShape(16.dp))
+                )
+            } else {
                 Surface(
-                    color = if (rank == 1) AmberPrimary else SurfaceVariantDark,
-                    shape = CircleShape,
-                    modifier = Modifier.size(34.dp)
+                    color = visual.containerColor,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(2.dp, visual.accentColor),
+                    modifier = Modifier.size(58.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = rank.toString(),
-                            color = if (rank == 1) Color.Black else TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.labelFa,
-                        color = TextPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = item.category.titleFa,
-                        color = TextSecondary,
-                        fontSize = 11.5.sp
-                    )
-                    Spacer(modifier = Modifier.height(5.dp))
-                    // Slim visual confidence meter bar
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.85f)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(SurfaceDark)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(item.confidence.coerceIn(0.05f, 1f))
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(if (rank == 1) AmberPrimary else RadarCyan)
+                        Icon(
+                            imageVector = visual.icon,
+                            contentDescription = null,
+                            tint = visual.accentColor,
+                            modifier = Modifier.size(34.dp)
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.width(10.dp))
-            Surface(
-                color = SurfaceDark,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, if (rank == 1) AmberPrimary.copy(alpha = 0.5f) else SurfaceBorder)
-            ) {
+            // Huge readable Persian word
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "${(item.confidence * 100).toInt()}٪",
-                    color = if (rank == 1) AmberPrimary else RadarCyan,
-                    fontSize = 14.sp,
+                    text = item.labelFa,
+                    color = TextPrimary,
+                    fontSize = 23.sp,
                     fontWeight = FontWeight.Black,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                // Super simple 3-bar clarity indicator (easy for non-readers!)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    for (step in 1..3) {
+                        Box(
+                            modifier = Modifier
+                                .width(22.dp)
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(
+                                    if (step <= barCount) {
+                                        if (rank == 1) AmberPrimary else SafeGreen
+                                    } else {
+                                        SurfaceBorder
+                                    }
+                                )
+                        )
+                    }
+                }
+            }
+
+            // Clear big speaker tap icon so users know tapping reads it aloud
+            Surface(
+                color = if (rank == 1) AmberPrimary else SurfaceVariantDark,
+                shape = CircleShape,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = null,
+                        tint = if (rank == 1) Color.Black else AmberPrimary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SimpleCategoryGrid(
+    enabledCategories: Set<ObjectCategory>,
+    onToggleCategory: (ObjectCategory) -> Unit,
+    hasCustomObjects: Boolean = false
+) {
+    val haptics = LocalHapticFeedback.current
+    val visibleCategories = ObjectCategory.entries.filter {
+        it != ObjectCategory.CUSTOM || hasCustomObjects
+    }
+    val rows = visibleCategories.chunked(2)
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics {
+                contentDescription = "گروه‌های اشیاء، ${enabledCategories.size} از ${visibleCategories.size} گروه روشن است"
+            }
+    ) {
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                rowItems.forEach { category ->
+                    val enabled = category in enabledCategories
+                    val visual = category.visual()
+                    Surface(
+                        color = if (enabled) visual.containerColor else SurfaceDark,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(
+                            width = if (enabled) 2.5.dp else 1.5.dp,
+                            color = if (enabled) visual.accentColor else SurfaceBorder
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(68.dp)
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onToggleCategory(category)
+                            }
+                            .semantics(mergeDescendants = true) {
+                                role = Role.Switch
+                                stateDescription = if (enabled) "روشن" else "خاموش"
+                                contentDescription = "${category.shortTitleFa}، ${if (enabled) "روشن" else "خاموش"}. برای تغییر ضربه بزنید"
+                            }
+                            .testTag("chip_cat_${category.id}")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = visual.icon,
+                                    contentDescription = null,
+                                    tint = if (enabled) visual.accentColor else TextMuted,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                                Text(
+                                    text = category.shortTitleFa,
+                                    color = if (enabled) TextPrimary else TextMuted,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (enabled) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = visual.accentColor,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (rowItems.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CameraErrorBanner(
+    message: String,
+    onDismiss: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = DangerRedContainer),
+        border = BorderStroke(2.dp, DangerRed),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Assertive }
+            .testTag("banner_camera_error")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Warning,
+                    contentDescription = null,
+                    tint = DangerRed,
+                    modifier = Modifier.size(26.dp)
+                )
+                Text(
+                    text = message,
+                    color = TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("btn_dismiss_camera_error")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "بستن پیام",
+                    tint = TextPrimary,
+                    modifier = Modifier.size(24.dp)
                 )
             }
         }
@@ -682,115 +794,39 @@ fun EmptyDetectionCard(
     hasEnabledCategories: Boolean
 ) {
     Surface(
-        color = SurfaceElevated.copy(alpha = 0.7f),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, SurfaceBorder),
+        color = SurfaceElevated.copy(alpha = 0.85f),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.5.dp, SurfaceBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(24.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.padding(18.dp)
         ) {
+            Image(
+                painter = painterResource(
+                    id = if (isPaused) R.drawable.img_didban_paused_1797689235272
+                    else R.drawable.img_didban_camera_guide_1797689232046
+                ),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(16.dp))
+            )
             Text(
                 text = when {
-                    isPaused -> stringResource(R.string.scanning_paused)
-                    !hasEnabledCategories -> "لطفاً حداقل یک دسته‌بندی را فعال کنید."
-                    else -> stringResource(R.string.no_object_detected)
+                    isPaused -> "برای دیدن دوباره، «شروع» را بزنید"
+                    !hasEnabledCategories -> "یکی از گروه‌های پایین را روشن کنید"
+                    else -> "گوشی را آرام به سمت جلو بگیرید"
                 },
-                color = TextSecondary,
-                fontSize = 13.5.sp,
-                textAlign = TextAlign.Center
+                color = TextPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.ExtraBold,
+                lineHeight = 26.sp,
+                modifier = Modifier.weight(1f)
             )
-        }
-    }
-}
-
-@Composable
-fun BatteryRestrictionBanner(
-    onOpenBatterySettings: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = AmberContainer.copy(alpha = 0.88f)),
-        border = BorderStroke(1.5.dp, WarningOrange),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics {
-                liveRegion = LiveRegionMode.Polite
-            }
-            .testTag("banner_battery_restriction")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.BatteryAlert,
-                        contentDescription = null,
-                        tint = WarningOrange,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Text(
-                        text = "هشدار محدودیت باتری فعال است",
-                        color = TextPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("btn_dismiss_battery_banner")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "بستن موقت هشدار محدودیت باتری",
-                        tint = TextSecondary
-                    )
-                }
-            }
-            Text(
-                text = "برای اینکه سیستم اندروید هنگام استندبای یا نگهبانی دوربین را قطع نکند، در تنظیمات باتری گزینه «بدون محدودیت / Unrestricted» را فعال کنید.",
-                color = TextSecondary,
-                fontSize = 12.sp,
-                lineHeight = 17.sp
-            )
-            Button(
-                onClick = onOpenBatterySettings,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = WarningOrange,
-                    contentColor = Color.Black
-                ),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "باز کردن تنظیمات برای غیرفعال کردن محدودیت باتری دیدبان"
-                    }
-                    .testTag("btn_fix_battery_restriction")
-            ) {
-                Text(
-                    text = "غیرفعال‌سازی محدودیت باتری",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Black
-                )
-            }
         }
     }
 }
@@ -810,11 +846,11 @@ fun StandbyBlackDimOverlay(
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 liveRegion = LiveRegionMode.Polite
-                stateDescription = "حالت استندبای تاریک و کم‌نور فعال"
+                stateDescription = "صفحه تاریک"
                 contentDescription = if (isPaused) {
-                    "حالت استندبای فعال و پایش متوقف است. برای روشن کردن صفحه ضربه بزنید"
+                    "صفحه تاریک و متوقف است. هر جای صفحه بزنید روشن می‌شود"
                 } else {
-                    "حالت استندبای تاریک فعال است و دیدبان همچنان محیط را پایش می‌کند. برای روشن کردن صفحه ضربه بزنید"
+                    "صفحه تاریک است اما برنامه بیدار است. هر جای صفحه بزنید روشن می‌شود"
                 }
             }
             .testTag("standby_black_overlay"),
@@ -822,35 +858,35 @@ fun StandbyBlackDimOverlay(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.padding(32.dp)
         ) {
             Icon(
-                imageVector = Icons.Default.NightlightRound,
+                imageVector = Icons.Rounded.NightlightRound,
                 contentDescription = null,
                 tint = Color(0xFF475569),
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(48.dp)
             )
             Text(
-                text = if (isPaused) "استندبای دیدبان (متوقف)" else "استندبای دیدبان (پایش زنده فعال)",
+                text = if (isPaused) "استراحت" else "بیدار و در حال دیدن",
                 color = Color(0xFF64748B),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Black,
                 textAlign = TextAlign.Center
             )
             if (isAlarmPlaying) {
                 Text(
-                    text = "هشدار فعال — برای کنترل ضربه بزنید",
-                    color = AmberPrimary.copy(alpha = 0.7f),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    text = "هشدار فعال است",
+                    color = AmberPrimary.copy(alpha = 0.85f),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black,
                     textAlign = TextAlign.Center
                 )
             } else if (lastSpokenText.isNotBlank() && !isPaused) {
                 Text(
                     text = lastSpokenText,
-                    color = Color(0xFF334155),
-                    fontSize = 12.5.sp,
+                    color = Color(0xFF475569),
+                    fontSize = 16.sp,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -858,21 +894,21 @@ fun StandbyBlackDimOverlay(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.TouchApp,
+                    imageVector = Icons.Rounded.TouchApp,
                     contentDescription = null,
                     tint = Color(0xFF475569),
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(24.dp)
                 )
                 Text(
-                    text = "برای روشن شدن صفحه لمس کنید",
+                    text = "بزن تا صفحه روشن شود",
                     color = Color(0xFF475569),
-                    fontSize = 12.sp
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
     }
 }
-

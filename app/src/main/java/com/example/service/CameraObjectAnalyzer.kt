@@ -33,7 +33,10 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-class CameraObjectAnalyzer(private val context: Context) {
+class CameraObjectAnalyzer(
+    private val context: Context,
+    private val customObjectDatabase: CustomObjectDatabase? = null
+) {
 
     private var camera: Camera? = null
     private var yolov8Detector: Yolov8OnnxDetector? = null
@@ -43,7 +46,7 @@ class CameraObjectAnalyzer(private val context: Context) {
     private var isTorchOn: Boolean = false
 
     @Volatile
-    private var currentTorchMode: TorchMode = TorchMode.OFF
+    private var currentTorchMode: TorchMode = TorchMode.AUTO_DARK
 
     @Volatile
     private var darkFramesCount: Int = 0
@@ -69,15 +72,25 @@ class CameraObjectAnalyzer(private val context: Context) {
     private var onTorchStateChangedCallback: ((Boolean) -> Unit)? = null
     private var onTelemetryChangedCallback: ((String, Boolean) -> Unit)? = null
 
+    @Volatile
+    private var pendingTrainingCaptureCallback: ((Bitmap?) -> Unit)? = null
+
     private val isProcessingFrame = AtomicBoolean(false)
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+
+    fun requestNextFrameForTraining(onCaptured: (Bitmap?) -> Unit) {
+        pendingTrainingCaptureCallback = onCaptured
+    }
 
     val activeEngineLabel: String
         get() = if (yolov8Detector != null) {
             "YOLOv8n (آفلاین و بهینه)"
         } else {
-            "مدل YOLOv8n یافت نشد"
+            "مدل YOLOv8n بارگذاری نشد"
         }
+
+    val isModelLoaded: Boolean
+        get() = yolov8Detector != null
 
     init {
         yolov8Detector = Yolov8OnnxDetector.tryLoad(context.applicationContext)
@@ -120,6 +133,7 @@ class CameraObjectAnalyzer(private val context: Context) {
         lifecycleOwner: LifecycleOwner,
         previewView: PreviewView?,
         modelResolution: ModelResolutionPreset = ModelResolutionPreset.STANDARD,
+        useFrontCamera: Boolean = false,
         onLabelsDetected: (List<Pair<String, Float>>, () -> ByteArray?) -> Unit,
         onTorchStateChanged: (Boolean) -> Unit = {},
         onTelemetryChanged: (String, Boolean) -> Unit = { _, _ -> },
@@ -128,17 +142,22 @@ class CameraObjectAnalyzer(private val context: Context) {
         onTorchStateChangedCallback = onTorchStateChanged
         onTelemetryChangedCallback = onTelemetryChanged
         onTelemetryChanged(activeEngineLabel, thermalMultiplier > 1)
+        if (yolov8Detector == null) {
+            onError("مدل تشخیص YOLOv8n در دسترس نیست")
+        }
 
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
 
         cameraProviderFuture.addListener({
             try {
                 val cameraProvider = cameraProviderFuture.get()
+                val hasBack = cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
+                val hasFront = cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
                 val lensFacing = when {
-                    cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) ->
-                        CameraSelector.LENS_FACING_BACK
-                    cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) ->
-                        CameraSelector.LENS_FACING_FRONT
+                    useFrontCamera && hasFront -> CameraSelector.LENS_FACING_FRONT
+                    !useFrontCamera && hasBack -> CameraSelector.LENS_FACING_BACK
+                    hasBack -> CameraSelector.LENS_FACING_BACK
+                    hasFront -> CameraSelector.LENS_FACING_FRONT
                     else -> {
                         onError("دوربینی روی دستگاه یافت نشد")
                         return@addListener
@@ -324,8 +343,9 @@ class CameraObjectAnalyzer(private val context: Context) {
         onLabelsDetected: (List<Pair<String, Float>>, () -> ByteArray?) -> Unit
     ) {
         val now = System.currentTimeMillis()
+        val trainingCallback = pendingTrainingCaptureCallback
         val effectiveInterval = maxOf(scanIntervalMs, scanIntervalMs * thermalMultiplier)
-        if (isPaused || (now - lastAnalyzedTimestampMs) < effectiveInterval) {
+        if (trainingCallback == null && (isPaused || (now - lastAnalyzedTimestampMs) < effectiveInterval)) {
             imageProxy.close()
             return
         }
@@ -342,6 +362,20 @@ class CameraObjectAnalyzer(private val context: Context) {
             return
         }
 
+        if (trainingCallback != null) {
+            pendingTrainingCaptureCallback = null
+            var captured: Bitmap? = null
+            try {
+                captured = createUprightBitmap(imageProxy)
+            } catch (_: Exception) {
+            } finally {
+                isProcessingFrame.set(false)
+                imageProxy.close()
+            }
+            trainingCallback(captured)
+            return
+        }
+
         lastAnalyzedTimestampMs = now
 
         if (currentTorchMode == TorchMode.AUTO_DARK) {
@@ -350,23 +384,44 @@ class CameraObjectAnalyzer(private val context: Context) {
         }
 
         val yolo = yolov8Detector
-        if (yolo == null) {
+        val customDb = customObjectDatabase
+        val runCustom = customDb != null && customDb.hasEnabledObjects()
+        if (yolo == null && !runCustom) {
             isProcessingFrame.set(false)
             imageProxy.close()
             return
         }
 
+        var upright: Bitmap? = null
         try {
-            val upright = createUprightBitmap(imageProxy)
+            upright = createUprightBitmap(imageProxy)
             if (upright != null) {
-                val detections = yolo.detect(upright, minConfidence = 0.28f)
-                onLabelsDetected(detections) {
-                    compressBitmapToJpeg(upright)
+                val yoloDetections = if (yolo != null) {
+                    yolo.detect(upright, minConfidence = 0.28f)
+                } else {
+                    emptyList()
                 }
-                upright.recycle()
+                val customDetections = if (runCustom) {
+                    customDb.matchFrame(upright)
+                } else {
+                    emptyList()
+                }
+                val combined = if (customDetections.isEmpty()) {
+                    yoloDetections
+                } else {
+                    yoloDetections + customDetections
+                }
+                val safeBitmap = upright
+                onLabelsDetected(combined) {
+                    compressBitmapToJpeg(safeBitmap)
+                }
             }
         } catch (_: Exception) {
         } finally {
+            try {
+                upright?.recycle()
+            } catch (_: Exception) {
+            }
             isProcessingFrame.set(false)
             imageProxy.close()
         }

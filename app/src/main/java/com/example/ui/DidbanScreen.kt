@@ -8,13 +8,9 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,7 +18,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -41,20 +36,14 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.FlashAuto
-import androidx.compose.material.icons.filled.FlashOn
-import androidx.compose.material.icons.filled.FlashlightOff
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.FlashAuto
+import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.FlashlightOff
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -70,11 +59,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -91,14 +81,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.model.ObjectCategory
 import com.example.model.StandbyTimeoutPreset
 import com.example.model.TorchMode
 import com.example.model.TtsStatus
 import com.example.service.BatteryOptimizationHelper
 import com.example.service.CameraObjectAnalyzer
 import com.example.ui.theme.AmberPrimary
-import com.example.ui.theme.DangerRed
-import com.example.ui.theme.DangerRedContainer
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianGradientBottom
 import com.example.ui.theme.RadarCyan
@@ -107,12 +96,9 @@ import com.example.ui.theme.SafeGreenDark
 import com.example.ui.theme.SurfaceBorder
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
-import com.example.ui.theme.SurfaceVariantDark
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
-import com.example.ui.theme.WarningOrange
 import com.example.viewmodel.DidbanViewModel
-import java.util.Locale
 import kotlinx.coroutines.delay
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -133,9 +119,10 @@ fun DidbanScreen(
     val preferences by viewModel.preferences.collectAsState()
     val detectedItems by viewModel.detectedItems.collectAsState()
     val lastSpokenText by viewModel.lastSpokenText.collectAsState()
-    val isPaused by viewModel.isPaused.collectAsState()
     val isTorchOn by viewModel.isTorchOn.collectAsState()
+    val useFrontCamera by viewModel.useFrontCamera.collectAsState()
     val ttsStatus by viewModel.ttsStatus.collectAsState()
+    val isUsingTalkBack by viewModel.isUsingTalkBack.collectAsState()
     val isAlarmPlaying by viewModel.isAlarmPlaying.collectAsState()
     val isCallSequenceActive by viewModel.isCallSequenceActive.collectAsState()
     val firstDetectionTriggered by viewModel.firstDetectionTriggered.collectAsState()
@@ -144,13 +131,22 @@ fun DidbanScreen(
     val isIgnoringBatteryOptimizations by viewModel.isIgnoringBatteryOptimizations.collectAsState()
     val activeVisionEngineLabel by viewModel.activeVisionEngineLabel.collectAsState()
     val isThermalThrottling by viewModel.isThermalThrottling.collectAsState()
+    val cameraError by viewModel.cameraError.collectAsState()
+    val customObjects by viewModel.customObjects.collectAsState()
+    val customTrainingStatus by viewModel.customTrainingStatus.collectAsState()
+    val isTrainingCustomObject by viewModel.isTrainingCustomObject.collectAsState()
+
+    val customThumbByLabel = remember(customObjects) {
+        customObjects.associate { it.labelFa to it.thumbnailPath }
+    }
 
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var batteryBannerDismissed by remember { mutableStateOf(false) }
     var isInStandby by remember { mutableStateOf(false) }
     var lastInteractionTick by remember { mutableIntStateOf(0) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
-    val cameraAnalyzer = remember(context) { CameraObjectAnalyzer(context.applicationContext) }
+    val cameraAnalyzer = remember(context, viewModel) {
+        CameraObjectAnalyzer(context.applicationContext, viewModel.customObjectDatabase)
+    }
     val activityWindow = remember(context) { context.findActivity()?.window }
 
     LaunchedEffect(preferences.keepScreenOn, activityWindow) {
@@ -195,8 +191,8 @@ fun DidbanScreen(
         }
     }
 
-    LaunchedEffect(isPaused, preferences.scanIntervalMs, preferences.torchMode) {
-        cameraAnalyzer.isPaused = isPaused
+    LaunchedEffect(preferences.scanIntervalMs, preferences.torchMode) {
+        cameraAnalyzer.isPaused = false
         cameraAnalyzer.scanIntervalMs = preferences.scanIntervalMs
         cameraAnalyzer.setTorchMode(preferences.torchMode)
     }
@@ -206,36 +202,43 @@ fun DidbanScreen(
         hasCameraPermission,
         hidePreviewSurface,
         preferences.modelResolution,
+        useFrontCamera,
         previewViewRef,
         lifecycleOwner
     ) {
         if (!hasCameraPermission) return@LaunchedEffect
         if (hidePreviewSurface) {
             previewViewRef = null
+            viewModel.updateCameraError(null)
             cameraAnalyzer.bindCamera(
                 lifecycleOwner = lifecycleOwner,
                 previewView = null,
                 modelResolution = preferences.modelResolution,
+                useFrontCamera = useFrontCamera,
                 onLabelsDetected = { labels, snapshotProvider ->
                     viewModel.onRawLabelsDetected(labels, snapshotProvider)
                 },
                 onTorchStateChanged = { on -> viewModel.setTorchState(on) },
                 onTelemetryChanged = { engine, thermal ->
                     viewModel.updateVisionTelemetry(engine, thermal)
-                }
+                },
+                onError = { msg -> viewModel.updateCameraError(msg) }
             )
         } else if (previewViewRef != null) {
+            viewModel.updateCameraError(null)
             cameraAnalyzer.bindCamera(
                 lifecycleOwner = lifecycleOwner,
                 previewView = previewViewRef,
                 modelResolution = preferences.modelResolution,
+                useFrontCamera = useFrontCamera,
                 onLabelsDetected = { labels, snapshotProvider ->
                     viewModel.onRawLabelsDetected(labels, snapshotProvider)
                 },
                 onTorchStateChanged = { on -> viewModel.setTorchState(on) },
                 onTelemetryChanged = { engine, thermal ->
                     viewModel.updateVisionTelemetry(engine, thermal)
-                }
+                },
+                onError = { msg -> viewModel.updateCameraError(msg) }
             )
         }
     }
@@ -298,13 +301,34 @@ fun DidbanScreen(
                 isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
                 activeVisionEngineLabel = activeVisionEngineLabel,
                 isThermalThrottling = isThermalThrottling,
+                customObjects = customObjects,
+                customTrainingStatus = customTrainingStatus,
+                isTrainingCustomObject = isTrainingCustomObject,
+                hasCameraPermission = hasCameraPermission,
+                onCaptureCustomFromCamera = { labelFa, targetId ->
+                    cameraAnalyzer.requestNextFrameForTraining { bmp ->
+                        if (bmp != null) {
+                            viewModel.trainCustomObjectFromBitmap(labelFa, bmp, targetId)
+                        }
+                    }
+                },
+                onTrainCustomFromBitmap = { labelFa, bmp, targetId ->
+                    viewModel.trainCustomObjectFromBitmap(labelFa, bmp, targetId)
+                },
+                onToggleCustomObject = { id, enabled ->
+                    viewModel.setCustomObjectEnabled(id, enabled)
+                },
+                onDeleteCustomObject = { id ->
+                    viewModel.deleteCustomObject(id)
+                },
                 onDismiss = {
                     showSettingsSheet = false
+                    viewModel.clearCustomTrainingStatus()
                     lastInteractionTick++
                 },
                 onSetSpeechEnabled = { enabled -> viewModel.setSpeechEnabled(enabled) },
                 onSetSpeechSpeed = { speed, test -> viewModel.setSpeechSpeed(speed, test) },
-                onToggleCategory = { category -> viewModel.toggleCategory(category) },
+                onToggleCategory = { category -> viewModel.toggleCategory(category, announce = true) },
                 onEnableAllCategories = { viewModel.enableAllCategories() },
                 onToggleIndividualLabel = { category, labelFa ->
                     viewModel.toggleIndividualLabel(category, labelFa)
@@ -366,107 +390,118 @@ fun DidbanScreen(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
                     DidbanTopBar(
-                        isPaused = isPaused,
-                        speechEnabled = preferences.speechEnabled,
+                        useFrontCamera = useFrontCamera,
                         torchMode = preferences.torchMode,
                         isTorchOn = isTorchOn,
-                        onToggleSpeech = { viewModel.setSpeechEnabled(!preferences.speechEnabled) },
                         onCycleTorchMode = { viewModel.cycleTorchMode() },
                         onOpenSettings = { showSettingsSheet = true }
                     )
                 },
                 bottomBar = {
-                    DidbanBottomControls(
-                        isPaused = isPaused,
-                        speechSpeed = preferences.speechSpeed,
-                        speechEnabled = preferences.speechEnabled,
-                        onTogglePause = { viewModel.togglePause() },
-                        onOpenSettings = { showSettingsSheet = true }
+                    SwitchCameraBottomBar(
+                        useFrontCamera = useFrontCamera,
+                        onToggleCamera = { viewModel.toggleCameraLens() }
                     )
                 }
             ) { paddingValues ->
-                Column(
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(paddingValues)
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(paddingValues),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    if (ttsStatus == TtsStatus.PERSIAN_MISSING_DATA || ttsStatus == TtsStatus.ERROR) {
-                        PersianTtsMissingBanner(
-                            onInstallPersianVoice = installPersianVoice,
-                            onRefreshTts = { viewModel.refreshTtsEngine() }
-                        )
-                    }
-
-                    if (!isIgnoringBatteryOptimizations && !batteryBannerDismissed) {
-                        BatteryRestrictionBanner(
-                            onOpenBatterySettings = {
-                                BatteryOptimizationHelper.openBatteryRestrictionSettings(context)
-                            },
-                            onDismiss = { batteryBannerDismissed = true }
-                        )
+                    if (!isUsingTalkBack && (ttsStatus == TtsStatus.PERSIAN_MISSING_DATA || ttsStatus == TtsStatus.ERROR)) {
+                        item(key = "tts_banner") {
+                            PersianTtsMissingBanner(
+                                onInstallPersianVoice = installPersianVoice,
+                                onRefreshTts = { viewModel.refreshTtsEngine() }
+                            )
+                        }
                     }
 
                     if (isAlarmPlaying || isCallSequenceActive || firstDetectionTriggered || lastEmergencyStatus != null) {
-                        EmergencyStatusBanner(
-                            isAlarmPlaying = isAlarmPlaying,
-                            isCallSequenceActive = isCallSequenceActive,
-                            statusText = lastEmergencyStatus ?: "هشدار اولین تشخیص اجرا شد",
-                            onStopAlarm = { viewModel.stopAlarm() },
-                            onStopCallSequence = { viewModel.stopCallSequence() },
-                            onRearm = { viewModel.rearmFirstDetectionTrigger() }
+                        item(key = "emergency_banner") {
+                            EmergencyStatusBanner(
+                                isAlarmPlaying = isAlarmPlaying,
+                                isCallSequenceActive = isCallSequenceActive,
+                                statusText = lastEmergencyStatus ?: "هشدار فعال شد",
+                                onStopAlarm = { viewModel.stopAlarm() },
+                                onStopCallSequence = { viewModel.stopCallSequence() },
+                                onRearm = { viewModel.rearmFirstDetectionTrigger() }
+                            )
+                        }
+                    }
+
+                    if (cameraError != null) {
+                        item(key = "camera_error") {
+                            CameraErrorBanner(
+                                message = cameraError!!,
+                                onDismiss = { viewModel.updateCameraError(null) }
+                            )
+                        }
+                    }
+
+                    item(key = "camera_card") {
+                        CameraViewportCard(
+                            hasCameraPermission = hasCameraPermission,
+                            batterySaverHidePreview = preferences.batterySaverHidePreview,
+                            onPreviewReady = { previewViewRef = it },
+                            onRequestPermission = onRequestPermission
                         )
                     }
 
-                    CameraViewportCard(
-                        hasCameraPermission = hasCameraPermission,
-                        batterySaverHidePreview = preferences.batterySaverHidePreview,
-                        isPaused = isPaused,
-                        resolutionLabel = preferences.modelResolution.shortTitleFa,
-                        onPreviewReady = { previewViewRef = it },
-                        onRequestPermission = onRequestPermission,
-                        onTapRepeat = { viewModel.speakCurrentImmediately() }
-                    )
-
-                    SpokenPhraseCard(
-                        spokenText = lastSpokenText,
-                        speechEnabled = preferences.speechEnabled,
-                        hasEnabledCategories = preferences.enabledCategories.isNotEmpty(),
-                        onTapRepeat = { viewModel.speakCurrentImmediately() }
-                    )
-
-                    QuickCategoryRow(
-                        enabledCategories = preferences.enabledCategories,
-                        onToggleCategory = { viewModel.toggleCategory(it) }
-                    )
-
-                    Text(
-                        text = "اشیاء تشخیص داده‌شده (از واضح‌ترین به ضعیف‌تر):",
-                        color = TextSecondary,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    item(key = "spoken_card") {
+                        SpokenPhraseCard(
+                            spokenText = lastSpokenText,
+                            speechEnabled = preferences.speechEnabled,
+                            hasEnabledCategories = preferences.enabledCategories.isNotEmpty(),
+                            isUsingTalkBack = isUsingTalkBack
+                        )
+                    }
 
                     if (detectedItems.isEmpty()) {
-                        EmptyDetectionCard(
-                            isPaused = isPaused,
-                            hasEnabledCategories = preferences.enabledCategories.isNotEmpty()
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            itemsIndexed(
-                                items = detectedItems,
-                                key = { _, item -> item.labelFa }
-                            ) { index, item ->
-                                DetectedItemRow(rank = index + 1, item = item)
-                            }
+                        item(key = "empty_detection") {
+                            EmptyDetectionCard(
+                                isPaused = false,
+                                hasEnabledCategories = preferences.enabledCategories.isNotEmpty()
+                            )
                         }
+                    } else {
+                        itemsIndexed(
+                            items = detectedItems.take(4),
+                            key = { _, item -> item.labelFa }
+                        ) { index, item ->
+                            val thumbPath = if (item.category == ObjectCategory.CUSTOM) {
+                                customThumbByLabel[item.labelFa]
+                            } else {
+                                null
+                            }
+                            DetectedItemRow(
+                                rank = index + 1,
+                                item = item,
+                                customThumbnailPath = thumbPath,
+                                onTapSpeak = { viewModel.speakSingleLabel(item.labelFa) }
+                            )
+                        }
+                    }
+
+                    item(key = "category_grid_header") {
+                        Text(
+                            text = "چه چیزهایی را بگویم؟",
+                            color = TextSecondary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+
+                    item(key = "category_grid") {
+                        SimpleCategoryGrid(
+                            enabledCategories = preferences.enabledCategories,
+                            onToggleCategory = { viewModel.toggleCategory(it, announce = true) },
+                            hasCustomObjects = customObjects.isNotEmpty()
+                        )
                     }
                 }
             }
@@ -481,7 +516,7 @@ fun DidbanScreen(
                     lastInteractionTick++
                 }
                 StandbyBlackDimOverlay(
-                    isPaused = isPaused,
+                    isPaused = false,
                     isAlarmPlaying = isAlarmPlaying,
                     lastSpokenText = lastSpokenText,
                     onWakeUp = {
@@ -496,28 +531,17 @@ fun DidbanScreen(
 
 @Composable
 private fun DidbanTopBar(
-    isPaused: Boolean,
-    speechEnabled: Boolean,
+    useFrontCamera: Boolean,
     torchMode: TorchMode,
     isTorchOn: Boolean,
-    onToggleSpeech: () -> Unit,
     onCycleTorchMode: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val pulseTransition = rememberInfiniteTransition(label = "live_dot")
-    val dotAlpha by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "dot_alpha"
-    )
+    val haptics = LocalHapticFeedback.current
 
     Surface(
-        color = SurfaceDark.copy(alpha = 0.94f),
-        border = BorderStroke(0.5.dp, SurfaceBorder),
+        color = SurfaceDark.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, SurfaceBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -530,35 +554,34 @@ private fun DidbanTopBar(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = stringResource(R.string.app_name),
                     color = TextPrimary,
-                    fontSize = 21.sp,
+                    fontSize = 24.sp,
                     fontWeight = FontWeight.Black
                 )
                 Surface(
-                    color = if (isPaused) WarningOrange.copy(alpha = 0.16f) else SafeGreenDark,
+                    color = SafeGreenDark,
                     shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, if (isPaused) WarningOrange else SafeGreen)
+                    border = BorderStroke(1.5.dp, SafeGreen)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
-                                .alpha(if (isPaused) 1f else dotAlpha)
-                                .background(if (isPaused) WarningOrange else SafeGreen, CircleShape)
+                                .size(9.dp)
+                                .background(SafeGreen, CircleShape)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isPaused) "متوقف" else "زنده",
-                            color = if (isPaused) WarningOrange else SafeGreen,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            text = if (useFrontCamera) "سلفی" else "اصلی",
+                            color = SafeGreen,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Black
                         )
                     }
                 }
@@ -566,43 +589,18 @@ private fun DidbanTopBar(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // 1-Tap Mute / Unmute Speech toggle
-                Surface(
-                    color = if (speechEnabled) SurfaceElevated else DangerRedContainer,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, if (speechEnabled) SafeGreen.copy(alpha = 0.6f) else DangerRed),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clickable(onClick = onToggleSpeech)
-                        .semantics(mergeDescendants = true) {
-                            role = Role.Switch
-                            stateDescription = if (speechEnabled) "فعال" else "غیرفعال"
-                            contentDescription = "گویش صوتی دیدبان، وضعیت: ${if (speechEnabled) "فعال" else "غیرفعال"}. برای تغییر ضربه بزنید"
-                        }
-                        .testTag("btn_toggle_speech_mute")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (speechEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                            contentDescription = null,
-                            tint = if (speechEnabled) SafeGreen else DangerRed,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                // 3-Mode Flashlight Pill
+                // Always-visible Flashlight button (defaults to Auto in dark)
                 Surface(
                     color = if (isTorchOn || torchMode != TorchMode.OFF) {
-                        AmberPrimary.copy(alpha = 0.16f)
+                        AmberPrimary.copy(alpha = 0.2f)
                     } else {
                         SurfaceElevated
                     },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(
-                        1.dp,
+                        1.5.dp,
                         when {
                             isTorchOn || torchMode == TorchMode.ON -> AmberPrimary
                             torchMode == TorchMode.AUTO_DARK -> RadarCyan
@@ -610,25 +608,32 @@ private fun DidbanTopBar(
                         }
                     ),
                     modifier = Modifier
-                        .height(48.dp)
-                        .clickable(onClick = onCycleTorchMode)
+                        .height(52.dp)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onCycleTorchMode()
+                        }
                         .semantics(mergeDescendants = true) {
                             role = Role.Button
                             stateDescription = torchMode.titleFa
-                            contentDescription = "چراغ قوه: ${torchMode.titleFa}. برای تغییر حالت ضربه بزنید"
+                            contentDescription = if (useFrontCamera) {
+                                "دکمه چراغ قوه. حالت فعلی: ${torchMode.titleFa}. برای تغییر حالت ضربه بزنید. فلاش روی دوربین اصلی فعال می‌شود"
+                            } else {
+                                "دکمه چراغ قوه. حالت فعلی: ${torchMode.titleFa}. برای تغییر به روشن، خاموش یا خودکار ضربه بزنید"
+                            }
                         }
                         .testTag("btn_toggle_torch")
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp)
                     ) {
                         Icon(
                             imageVector = when (torchMode) {
-                                TorchMode.OFF -> Icons.Default.FlashlightOff
-                                TorchMode.AUTO_DARK -> Icons.Default.FlashAuto
-                                TorchMode.ON -> Icons.Default.FlashOn
+                                TorchMode.OFF -> Icons.Rounded.FlashlightOff
+                                TorchMode.AUTO_DARK -> Icons.Rounded.FlashAuto
+                                TorchMode.ON -> Icons.Rounded.FlashOn
                             },
                             contentDescription = null,
                             tint = when {
@@ -636,7 +641,7 @@ private fun DidbanTopBar(
                                 torchMode == TorchMode.AUTO_DARK -> RadarCyan
                                 else -> TextSecondary
                             },
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                         Text(
                             text = torchMode.shortTitleFa,
@@ -645,23 +650,46 @@ private fun DidbanTopBar(
                                 torchMode == TorchMode.AUTO_DARK -> RadarCyan
                                 else -> TextSecondary
                             },
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Black
                         )
                     }
                 }
 
-                IconButton(
-                    onClick = onOpenSettings,
+                Surface(
+                    color = SurfaceElevated,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.5.dp, AmberPrimary.copy(alpha = 0.7f)),
                     modifier = Modifier
-                        .size(48.dp)
+                        .height(52.dp)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onOpenSettings()
+                        }
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "باز کردن تنظیمات و یاد دادن شیء جدید"
+                        }
                         .testTag("btn_open_settings")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "تنظیمات طبقه‌بندی‌شده",
-                        tint = AmberPrimary
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = null,
+                            tint = AmberPrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Text(
+                            text = "تنظیم",
+                            color = TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
                 }
             }
         }
@@ -669,84 +697,57 @@ private fun DidbanTopBar(
 }
 
 @Composable
-private fun DidbanBottomControls(
-    isPaused: Boolean,
-    speechSpeed: Float,
-    speechEnabled: Boolean,
-    onTogglePause: () -> Unit,
-    onOpenSettings: () -> Unit
+private fun SwitchCameraBottomBar(
+    useFrontCamera: Boolean,
+    onToggleCamera: () -> Unit
 ) {
+    val haptics = LocalHapticFeedback.current
+
     Surface(
-        color = SurfaceDark.copy(alpha = 0.96f),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        border = BorderStroke(1.dp, SurfaceBorder),
+        color = SurfaceDark.copy(alpha = 0.98f),
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        border = BorderStroke(1.5.dp, SurfaceBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
             Button(
-                onClick = onTogglePause,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onToggleCamera()
+                },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isPaused) SafeGreen else AmberPrimary,
+                    containerColor = if (useFrontCamera) RadarCyan else AmberPrimary,
                     contentColor = Color.Black
                 ),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(22.dp),
                 modifier = Modifier
-                    .weight(1.4f)
-                    .height(58.dp)
+                    .fillMaxWidth()
+                    .height(74.dp)
                     .semantics {
                         role = Role.Button
-                        stateDescription = if (isPaused) "متوقف" else "در حال پایش"
-                        contentDescription = if (isPaused) "ادامه پایش دوربین" else "توقف موقت پایش دوربین"
+                        contentDescription = if (useFrontCamera) {
+                            "دوربین سلفی روشن است. برای رفتن به دوربین اصلی ضربه بزنید"
+                        } else {
+                            "دوربین اصلی روشن است. برای رفتن به دوربین سلفی ضربه بزنید"
+                        }
                     }
-                    .testTag("btn_pause_resume")
+                    .testTag("btn_switch_camera")
             ) {
                 Icon(
-                    imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                    imageVector = Icons.Rounded.Cameraswitch,
                     contentDescription = null,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(34.dp)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Text(
-                    text = if (isPaused) "ادامه پایش" else "توقف موقت",
-                    fontSize = 15.5.sp,
+                    text = if (useFrontCamera) "دوربین اصلی" else "دوربین سلفی",
+                    fontSize = 21.sp,
                     fontWeight = FontWeight.Black
-                )
-            }
-
-            OutlinedButton(
-                onClick = onOpenSettings,
-                border = BorderStroke(1.5.dp, RadarCyan.copy(alpha = 0.7f)),
-                shape = RoundedCornerShape(16.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(58.dp)
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "تنظیمات، سرعت گویش ${String.format(Locale.US, "%.1f", speechSpeed)} برابر، گویش ${if (speechEnabled) "فعال" else "غیرفعال"}"
-                    }
-                    .testTag("btn_quick_settings")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Tune,
-                    contentDescription = null,
-                    tint = RadarCyan,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (speechEnabled) String.format(Locale.US, "تنظیمات %.1fx", speechSpeed)
-                    else "تنظیمات (بی‌صدا)",
-                    color = RadarCyan,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold
                 )
             }
         }

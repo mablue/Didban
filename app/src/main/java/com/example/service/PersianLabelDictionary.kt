@@ -568,7 +568,17 @@ object PersianLabelDictionary {
             .sortedByDescending { it.second }
 
         for ((rawText, confidence) in sortedRaw) {
-            val entry = resolveLabel(rawText) ?: continue
+            val entry = if (rawText.startsWith(CustomObjectDatabase.CUSTOM_PREFIX)) {
+                val customName = rawText.removePrefix(CustomObjectDatabase.CUSTOM_PREFIX).trim()
+                if (customName.isBlank()) continue
+                LabelEntry(
+                    persianName = customName,
+                    finglishName = persianToFinglish(customName),
+                    category = ObjectCategory.CUSTOM
+                )
+            } else {
+                resolveLabel(rawText) ?: continue
+            }
             if (entry.category !in enabledCategories) continue
             if (entry.persianName in disabledIndividualLabels) continue
 

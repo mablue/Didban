@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -114,7 +115,7 @@ fun CategoriesPickerSection(
             }
 
             // One-by-one category rows with expandable individual items inside each category
-            ObjectCategory.entries.forEach { category ->
+            ObjectCategory.entries.filter { it != ObjectCategory.CUSTOM }.forEach { category ->
                 val catEnabled = category in preferences.enabledCategories
                 val allItems = remember(category) {
                     PersianLabelDictionary.getDistinctLabelsByCategory(category)
@@ -126,17 +127,18 @@ fun CategoriesPickerSection(
                 }
                 val isExpanded = expandedCategory == category
 
+                val catVisual = category.visual()
                 Surface(
-                    color = if (catEnabled) SafeGreenDark.copy(alpha = 0.45f) else SurfaceDark,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, if (catEnabled) SafeGreen.copy(alpha = 0.7f) else SurfaceBorder),
+                    color = if (catEnabled) catVisual.containerColor.copy(alpha = 0.65f) else SurfaceDark,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.5.dp, if (catEnabled) catVisual.accentColor else SurfaceBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -144,38 +146,55 @@ fun CategoriesPickerSection(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .height(58.dp)
                                     .clickable {
                                         expandedCategory = if (isExpanded) null else category
                                     }
                                     .semantics(mergeDescendants = true) {
                                         role = Role.Button
                                         stateDescription = if (isExpanded) "فهرست اشیاء تکی باز" else "فهرست اشیاء تکی بسته"
-                                        contentDescription = "${category.titleFa}، $activeCount از ${allItems.size} مورد تکی فعال. برای باز کردن فهرست تک‌به‌تک اشیاء ضربه بزنید"
+                                        contentDescription = "${category.titleFa}، $activeCount از ${allItems.size} مورد روشن. برای باز کردن ضربه بزنید"
                                     }
                                     .testTag("expand_cat_${category.id}")
                             ) {
+                                Surface(
+                                    color = catVisual.containerColor,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.5.dp, catVisual.accentColor),
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = catVisual.icon,
+                                            contentDescription = null,
+                                            tint = catVisual.accentColor,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = category.shortTitleFa,
+                                        color = TextPrimary,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                    Text(
+                                        text = if (catEnabled) "$activeCount از ${allItems.size} روشن"
+                                        else "خاموش",
+                                        color = if (catEnabled) catVisual.accentColor else TextSecondary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                                 Icon(
                                     imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                                     contentDescription = null,
                                     tint = RadarCyan,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(24.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Column {
-                                    Text(
-                                        text = category.titleFa,
-                                        color = TextPrimary,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = if (catEnabled) "$activeCount از ${allItems.size} شیء فعال"
-                                        else "دسته غیرفعال (${allItems.size} شیء)",
-                                        color = if (catEnabled) SafeGreen else TextSecondary,
-                                        fontSize = 11.sp
-                                    )
-                                }
                             }
 
                             Switch(
@@ -213,7 +232,7 @@ fun CategoriesPickerSection(
                                         contentPadding = PaddingValues(horizontal = 8.dp),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(42.dp)
+                                            .height(48.dp)
                                             .semantics {
                                                 contentDescription = "فعال کردن همه ${allItems.size} شیء در دسته ${category.titleFa}"
                                             }
@@ -226,7 +245,7 @@ fun CategoriesPickerSection(
                                         contentPadding = PaddingValues(horizontal = 8.dp),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(42.dp)
+                                            .height(48.dp)
                                             .semantics {
                                                 contentDescription = "غیرفعال کردن همه موارد تکی در دسته ${category.titleFa}"
                                             }

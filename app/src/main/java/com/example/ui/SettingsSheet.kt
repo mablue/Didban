@@ -77,6 +77,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.graphics.Bitmap
+import com.example.model.CustomObjectSummary
 import com.example.model.ModelResolutionPreset
 import com.example.model.ObjectCategory
 import com.example.model.StandbyTimeoutPreset
@@ -98,10 +100,10 @@ import com.example.ui.theme.WarningOrange
 import java.util.Locale
 
 private enum class SettingsTab(val id: String, val labelFa: String, val icon: ImageVector) {
-    SPEECH("speech", "گویش و صدا", Icons.AutoMirrored.Filled.VolumeUp),
-    MODEL("model", "اشیاء و مدل", Icons.Default.Tune),
-    ALERTS("alerts", "هشدار و تماس", Icons.Default.NotificationsActive),
-    POWER("power", "دوربین و فلش", Icons.Default.BatterySaver)
+    SPEECH("speech", "صدا", Icons.AutoMirrored.Filled.VolumeUp),
+    MODEL("model", "اشیاء", Icons.Default.Tune),
+    ALERTS("alerts", "هشدار", Icons.Default.NotificationsActive),
+    POWER("power", "دوربین", Icons.Default.BatterySaver)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -114,6 +116,14 @@ fun SettingsSheet(
     isIgnoringBatteryOptimizations: Boolean,
     activeVisionEngineLabel: String,
     isThermalThrottling: Boolean,
+    customObjects: List<CustomObjectSummary>,
+    customTrainingStatus: String?,
+    isTrainingCustomObject: Boolean,
+    hasCameraPermission: Boolean,
+    onCaptureCustomFromCamera: (String, String?) -> Unit,
+    onTrainCustomFromBitmap: (String, Bitmap, String?) -> Unit,
+    onToggleCustomObject: (String, Boolean) -> Unit,
+    onDeleteCustomObject: (String) -> Unit,
     onDismiss: () -> Unit,
     onSetSpeechEnabled: (Boolean) -> Unit,
     onSetSpeechSpeed: (Float, Boolean) -> Unit,
@@ -201,12 +211,12 @@ fun SettingsSheet(
                             border = if (active) null else BorderStroke(1.dp, SurfaceBorder),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(54.dp)
+                                .height(64.dp)
                                 .clickable { selectedTab = tab }
                                 .semantics(mergeDescendants = true) {
                                     role = Role.Tab
                                     selected = active
-                                    stateDescription = if (active) "تب انتخاب‌شده" else "غیرفعال"
+                                    stateDescription = if (active) "انتخاب‌شده" else "غیرفعال"
                                     contentDescription = "بخش ${tab.labelFa}"
                                 }
                                 .testTag("settings_tab_${tab.id}")
@@ -220,14 +230,14 @@ fun SettingsSheet(
                                     imageVector = tab.icon,
                                     contentDescription = null,
                                     tint = if (active) Color.Black else RadarCyan,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(24.dp)
                                 )
-                                Spacer(modifier = Modifier.height(2.dp))
+                                Spacer(modifier = Modifier.height(3.dp))
                                 Text(
                                     text = tab.labelFa,
                                     color = if (active) Color.Black else TextPrimary,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Black,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -259,6 +269,14 @@ fun SettingsSheet(
                                 preferences = preferences,
                                 activeVisionEngineLabel = activeVisionEngineLabel,
                                 isThermalThrottling = isThermalThrottling,
+                                customObjects = customObjects,
+                                customTrainingStatus = customTrainingStatus,
+                                isTrainingCustomObject = isTrainingCustomObject,
+                                hasCameraPermission = hasCameraPermission,
+                                onCaptureCustomFromCamera = onCaptureCustomFromCamera,
+                                onTrainCustomFromBitmap = onTrainCustomFromBitmap,
+                                onToggleCustomObject = onToggleCustomObject,
+                                onDeleteCustomObject = onDeleteCustomObject,
                                 onToggleCategory = onToggleCategory,
                                 onEnableAllCategories = onEnableAllCategories,
                                 onToggleIndividualLabel = onToggleIndividualLabel,
@@ -305,18 +323,18 @@ fun SettingsSheet(
                         containerColor = AmberPrimary,
                         contentColor = Color.Black
                     ),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(60.dp)
                         .testTag("btn_close_settings")
                 ) {
-                    Icon(Icons.Default.Check, contentDescription = null)
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(26.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "تأیید و بازگشت به دوربین",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        text = "ذخیره و بازگشت",
+                        fontSize = 17.5.sp,
+                        fontWeight = FontWeight.Black
                     )
                 }
             }
@@ -397,19 +415,43 @@ private fun SpeechTabContent(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Surface(
+            color = SurfaceElevated,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, SurfaceBorder),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            TtsEnginePreference.entries.forEach { engine ->
-                PresetPill(
-                    label = engine.shortTitleFa,
-                    selected = preferences.ttsEnginePreference == engine,
-                    onClick = { onSetTtsEngine(engine) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("tts_engine_${engine.id}")
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "موتور صوتی",
+                    color = TextPrimary,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Black
                 )
+                Text(
+                    text = "وقتی تاک‌بک روشن است، به‌طور پیش‌فرض فقط با صدای خود تاک‌بک می‌خواند تا دو صدا قاطی نشوند.",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TtsEnginePreference.entries.forEach { engine ->
+                        PresetPill(
+                            label = engine.shortTitleFa,
+                            selected = preferences.ttsEnginePreference == engine,
+                            onClick = { onSetTtsEngine(engine) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("tts_engine_${engine.id}")
+                        )
+                    }
+                }
             }
         }
 
@@ -449,6 +491,14 @@ private fun CategoriesAndModelTabContent(
     preferences: UserPreferences,
     activeVisionEngineLabel: String,
     isThermalThrottling: Boolean,
+    customObjects: List<CustomObjectSummary>,
+    customTrainingStatus: String?,
+    isTrainingCustomObject: Boolean,
+    hasCameraPermission: Boolean,
+    onCaptureCustomFromCamera: (String, String?) -> Unit,
+    onTrainCustomFromBitmap: (String, Bitmap, String?) -> Unit,
+    onToggleCustomObject: (String, Boolean) -> Unit,
+    onDeleteCustomObject: (String) -> Unit,
     onToggleCategory: (ObjectCategory) -> Unit,
     onEnableAllCategories: () -> Unit,
     onToggleIndividualLabel: (ObjectCategory, String) -> Unit,
@@ -460,6 +510,17 @@ private fun CategoriesAndModelTabContent(
     onResetModelSettings: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        CustomObjectsSection(
+            customObjects = customObjects,
+            trainingStatus = customTrainingStatus,
+            isTraining = isTrainingCustomObject,
+            hasCameraPermission = hasCameraPermission,
+            onCaptureFromCamera = onCaptureCustomFromCamera,
+            onTrainFromBitmap = onTrainCustomFromBitmap,
+            onToggleCustomObject = onToggleCustomObject,
+            onDeleteCustomObject = onDeleteCustomObject
+        )
+
         CategoriesPickerSection(
             preferences = preferences,
             onToggleCategory = onToggleCategory,
@@ -695,7 +756,7 @@ private fun PowerAndTorchTabContent(
                         border = BorderStroke(1.dp, DangerRed),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                         modifier = Modifier
-                            .height(38.dp)
+                            .height(48.dp)
                             .testTag("btn_clear_captured_photos")
                     ) {
                         Icon(

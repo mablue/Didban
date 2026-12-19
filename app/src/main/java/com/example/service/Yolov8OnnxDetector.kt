@@ -31,6 +31,8 @@ class Yolov8OnnxDetector private constructor(
     private val dstRect = Rect()
     private val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
 
+    private val inputArray = FloatArray(3 * INPUT_SIZE * INPUT_SIZE)
+
     private val inputFloatBuffer: FloatBuffer = ByteBuffer
         .allocateDirect(4 * 3 * INPUT_SIZE * INPUT_SIZE)
         .order(ByteOrder.nativeOrder())
@@ -68,14 +70,9 @@ class Yolov8OnnxDetector private constructor(
         letterboxCanvas.drawBitmap(bitmap, srcRect, dstRect, paint)
 
         letterboxBitmap.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
-        val planeSize = INPUT_SIZE * INPUT_SIZE
+        packRgbPixelsToChw(pixels, inputArray, INPUT_SIZE * INPUT_SIZE)
         inputFloatBuffer.clear()
-        for (i in 0 until planeSize) {
-            val px = pixels[i]
-            inputFloatBuffer.put(i, ((px ushr 16) and 0xFF) * INV_255)
-            inputFloatBuffer.put(planeSize + i, ((px ushr 8) and 0xFF) * INV_255)
-            inputFloatBuffer.put(planeSize * 2 + i, (px and 0xFF) * INV_255)
-        }
+        inputFloatBuffer.put(inputArray)
         inputFloatBuffer.position(0)
     }
 
@@ -139,6 +136,21 @@ class Yolov8OnnxDetector private constructor(
                 Yolov8OnnxDetector(env, session, inputName)
             } catch (_: Throwable) {
                 null
+            }
+        }
+
+        internal fun packRgbPixelsToChw(
+            pixels: IntArray,
+            outChw: FloatArray,
+            planeSize: Int
+        ) {
+            val gOffset = planeSize
+            val bOffset = planeSize * 2
+            for (i in 0 until planeSize) {
+                val px = pixels[i]
+                outChw[i] = ((px ushr 16) and 0xFF) * INV_255
+                outChw[gOffset + i] = ((px ushr 8) and 0xFF) * INV_255
+                outChw[bOffset + i] = (px and 0xFF) * INV_255
             }
         }
 

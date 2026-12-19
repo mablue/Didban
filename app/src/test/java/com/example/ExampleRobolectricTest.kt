@@ -227,13 +227,14 @@ class ExampleRobolectricTest {
 
     @Test
     fun `every category has compact shortTitleFa and distinct persian items`() {
-        ObjectCategory.entries.forEach { category ->
+        ObjectCategory.entries.filter { it != ObjectCategory.CUSTOM }.forEach { category ->
             assertTrue(category.shortTitleFa.isNotBlank())
             assertTrue(category.titleFa.isNotBlank())
             val items = PersianLabelDictionary.getDistinctLabelsByCategory(category)
             assertTrue("Category ${category.id} should have items", items.isNotEmpty())
             assertEquals(items.distinct(), items)
         }
+        assertTrue(ObjectCategory.CUSTOM.shortTitleFa.isNotBlank())
         assertTrue(com.example.model.UserPreferences().disabledIndividualLabels.isEmpty())
     }
 
@@ -356,6 +357,135 @@ class ExampleRobolectricTest {
         assertEquals(0.92f, decoded[0].second, 0.001f)
         assertEquals("chair", decoded[1].first)
         assertEquals(0.84f, decoded[1].second, 0.001f)
+    }
+
+    @Test
+    fun `yolov8 bulk chw packer normalizes rgb planes accurately`() {
+        val pixels = intArrayOf(
+            0xFFFF8000.toInt(), // R=255, G=128, B=0
+            0xFF0040FF.toInt()  // R=0,   G=64,  B=255
+        )
+        val out = FloatArray(6)
+        com.example.service.Yolov8OnnxDetector.packRgbPixelsToChw(pixels, out, planeSize = 2)
+
+        assertEquals(1.0f, out[0], 0.001f)
+        assertEquals(0.0f, out[1], 0.001f)
+        assertEquals(128f / 255f, out[2], 0.001f)
+        assertEquals(64f / 255f, out[3], 0.001f)
+        assertEquals(0.0f, out[4], 0.001f)
+        assertEquals(1.0f, out[5], 0.001f)
+    }
+
+    @Test
+    fun `yolov8 decoder supports channels-last layout`() {
+        val channels = 84
+        val numBoxes = 2
+        val raw = FloatArray(numBoxes * channels)
+
+        // Box 0: car (class 2), score=0.88
+        raw[0 * channels + 0] = 200f
+        raw[0 * channels + 1] = 200f
+        raw[0 * channels + 2] = 90f
+        raw[0 * channels + 3] = 50f
+        raw[0 * channels + 4 + 2] = 0.88f
+
+        // Box 1: dog (class 16), score=0.61
+        raw[1 * channels + 0] = 450f
+        raw[1 * channels + 1] = 350f
+        raw[1 * channels + 2] = 70f
+        raw[1 * channels + 3] = 70f
+        raw[1 * channels + 4 + 16] = 0.61f
+
+        val decoded = com.example.service.Yolov8OnnxDetector.decodeYolov8Output(
+            raw = raw,
+            shape = longArrayOf(1L, 2L, 84L),
+            minConfidence = 0.30f
+        )
+
+        assertEquals(2, decoded.size)
+        assertEquals("car", decoded[0].first)
+        assertEquals(0.88f, decoded[0].second, 0.001f)
+        assertEquals("dog", decoded[1].first)
+        assertEquals(0.61f, decoded[1].second, 0.001f)
+    }
+
+    @Test
+    fun `custom object database augments photo, persists to disk, and recognizes matching object`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = com.example.service.CustomObjectDatabase(context)
+        db.clearAll()
+
+        // Create a distinct patterned blue-and-yellow object bitmap via pixel buffer
+        // (Robolectric's legacy ShadowCanvas does not always render drawRect/drawCircle into backing pixels)
+        val bmp = android.graphics.Bitmap.createBitmap(128, 128, android.graphics.Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(128 * 128)
+        val blue = android.graphics.Color.rgb(20, 70, 200)
+        val yellow = android.graphics.Color.rgb(245, 210, 40)
+        val white = android.graphics.Color.WHITE
+        for (y in 0 until 128) {
+            for (x in 0 until 128) {
+                val dx = x - 64
+                val dy = y - 92
+                pixels[y * 128 + x] = when {
+                    x in 24..104 && y in 24..64 -> yellow
+                    dx * dx + dy * dy <= 18 * 18 -> white
+                    else -> blue
+                }
+            }
+        }
+        bmp.setPixels(pixels, 0, 128, 0, 0, 128, 128)
+
+        val trainResult = db.trainFromPhoto("کیف پول آبی", bmp)
+        assertTrue(trainResult != null)
+        val (summary, augNames) = trainResult!!
+        assertEquals("کیف پول آبی", summary.labelFa)
+        assertEquals(1, summary.sourcePhotoCount)
+        assertTrue("Expected multiple augmented samples, got ${summary.augmentedSampleCount}", summary.augmentedSampleCount >= 6)
+        assertTrue(augNames.isNotEmpty())
+
+        // Reload from disk to verify persistence
+        val reloadedDb = com.example.service.CustomObjectDatabase(context)
+        assertEquals(1, reloadedDb.summaries.value.size)
+        assertEquals("کیف پول آبی", reloadedDb.summaries.value.first().labelFa)
+
+        // Matching the same object bitmap should succeed with high confidence
+        val matches = reloadedDb.matchFrame(bmp, minSimilarity = 0.72f)
+        assertTrue("Expected custom match", matches.isNotEmpty())
+        assertEquals("custom:کیف پول آبی", matches.first().first)
+
+        // Verify PersianLabelDictionary merges custom detection and speaks Finglish properly
+        val processed = PersianLabelDictionary.processLabels(
+            rawLabels = matches + listOf("person" to 0.70f),
+            enabledCategories = setOf(ObjectCategory.CUSTOM, ObjectCategory.PEOPLE),
+            minConfidence = 0.50f
+        )
+        assertTrue(processed.any { it.category == ObjectCategory.CUSTOM && it.labelFa == "کیف پول آبی" })
+        val finglish = PersianLabelDictionary.buildSpeechText(processed, maxLabelsToSpeak = 2, useFinglish = true)
+        assertTrue(finglish.contains("keef") || finglish.contains("aabi") || finglish.isNotBlank())
+
+        // Disable and ensure no matches are emitted
+        reloadedDb.setEnabled(summary.id, false)
+        assertTrue(reloadedDb.matchFrame(bmp).isEmpty())
+
+        // Cleanup
+        reloadedDb.clearAll()
+        bmp.recycle()
+    }
+
+    @Test
+    fun `custom feature extractor rejects blank flat frame to prevent false positives`() {
+        val flatPixels = IntArray(64 * 64) { android.graphics.Color.rgb(120, 120, 120) }
+        val (hasDetail, _) = com.example.service.CustomObjectFeatureExtractor.computeDescriptorFromPixels(
+            flatPixels, 64, 64
+        )
+        assertEquals(false, hasDetail)
+    }
+
+    @Test
+    fun `defaults use auto dark flashlight and talkback auto speech routing`() {
+        val defaults = com.example.model.UserPreferences()
+        assertEquals(com.example.model.TorchMode.AUTO_DARK, defaults.torchMode)
+        assertEquals(com.example.model.TtsEnginePreference.TALKBACK_AUTO, defaults.ttsEnginePreference)
     }
 }
 

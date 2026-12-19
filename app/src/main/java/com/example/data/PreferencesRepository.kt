@@ -89,10 +89,10 @@ class PreferencesRepository(private val context: Context) {
             } ?: UserPreferences.DEFAULT_STANDBY_TIMEOUT,
             autoMaxVolume = prefs[Keys.AUTO_MAX_VOLUME] ?: true,
             allowEnglishFallback = prefs[Keys.ALLOW_ENGLISH_FALLBACK] ?: true,
-            torchMode = TorchMode.entries.firstOrNull { it.id == prefs[Keys.TORCH_MODE] } ?: TorchMode.OFF,
+            torchMode = TorchMode.entries.firstOrNull { it.id == prefs[Keys.TORCH_MODE] } ?: TorchMode.AUTO_DARK,
             ttsEnginePreference = TtsEnginePreference.entries.firstOrNull {
                 it.id == prefs[Keys.TTS_ENGINE]
-            } ?: TtsEnginePreference.ESPEAK_EMBEDDED,
+            } ?: TtsEnginePreference.TALKBACK_AUTO,
             alarmOnFirstDetection = prefs[Keys.ALARM_ON_FIRST] ?: false,
             smsOnFirstDetection = prefs[Keys.SMS_ON_FIRST] ?: false,
             callOnFirstDetection = prefs[Keys.CALL_ON_FIRST] ?: false,

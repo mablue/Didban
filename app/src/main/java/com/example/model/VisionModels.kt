@@ -47,8 +47,24 @@ enum class ObjectCategory(
         shortTitleFa = "ساختمان",
         titleFa = "ساختمان و محیط",
         examplesFa = "ساختمان، اتاق، دیوار، کف، پل"
+    ),
+    CUSTOM(
+        id = "custom",
+        shortTitleFa = "شخصی",
+        titleFa = "اشیاء آموزش‌داده (شخصی)",
+        examplesFa = "اشیائی که خودتان با ۱ تا چند عکس آموزش داده‌اید"
     )
 }
+
+data class CustomObjectSummary(
+    val id: String,
+    val labelFa: String,
+    val enabled: Boolean,
+    val sourcePhotoCount: Int,
+    val augmentedSampleCount: Int,
+    val thumbnailPath: String?,
+    val createdAtMs: Long
+)
 
 data class RecognizedItem(
     val rawLabelEn: String,
@@ -84,15 +100,20 @@ enum class TtsEnginePreference(
     val titleFa: String,
     val shortTitleFa: String
 ) {
+    TALKBACK_AUTO(
+        id = "talkback_auto",
+        titleFa = "هماهنگ با تاک‌بک (وقتی تاک‌بک روشن است، فقط از صدای خود تاک‌بک می‌خواند)",
+        shortTitleFa = "تاک‌بک"
+    ),
     ESPEAK_EMBEDDED(
         id = "espeak_embedded",
         titleFa = "موتور داخلی eSpeak-NG 1.52 (فارسی آفلاین)",
-        shortTitleFa = "داخلی eSpeak-NG"
+        shortTitleFa = "داخلی فارسی"
     ),
     ANDROID_SYSTEM(
         id = "android_system",
         titleFa = "موتور گفتار سیستم اندروید",
-        shortTitleFa = "سیستم اندروید"
+        shortTitleFa = "سیستم"
     )
 }
 
@@ -172,8 +193,8 @@ data class UserPreferences(
     val standbyTimeout: StandbyTimeoutPreset = DEFAULT_STANDBY_TIMEOUT,
     val autoMaxVolume: Boolean = true,
     val allowEnglishFallback: Boolean = true,
-    val torchMode: TorchMode = TorchMode.OFF,
-    val ttsEnginePreference: TtsEnginePreference = TtsEnginePreference.ESPEAK_EMBEDDED,
+    val torchMode: TorchMode = TorchMode.AUTO_DARK,
+    val ttsEnginePreference: TtsEnginePreference = TtsEnginePreference.TALKBACK_AUTO,
     val alarmOnFirstDetection: Boolean = false,
     val smsOnFirstDetection: Boolean = false,
     val callOnFirstDetection: Boolean = false,

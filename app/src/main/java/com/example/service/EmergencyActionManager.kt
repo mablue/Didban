@@ -11,11 +11,9 @@ import android.media.AudioTrack
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.telephony.PhoneStateListener
 import android.telephony.SmsManager
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
-import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -43,12 +42,14 @@ class EmergencyActionManager(private val context: Context) {
     val isCallSequenceActive: StateFlow<Boolean> = _isCallSequenceActive.asStateFlow()
 
     private val alarmStopRequested = AtomicBoolean(false)
+    private val alarmGeneration = AtomicInteger(0)
     private var alarmThread: Thread? = null
     private var callSequenceJob: Job? = null
 
     fun triggerLoudAlarm(durationMs: Long = 3800L) {
         stopAlarm()
         alarmStopRequested.set(false)
+        val myGeneration = alarmGeneration.incrementAndGet()
         _isAlarmPlaying.value = true
 
         val thread = Thread {
@@ -87,7 +88,11 @@ class EmergencyActionManager(private val context: Context) {
                 val buffer = ShortArray(chunkSamples)
                 var written = 0
                 val periodSamples = sampleRate / 4
-                while (written < totalSamples && !alarmStopRequested.get() && !Thread.currentThread().isInterrupted) {
+                while (written < totalSamples &&
+                    !alarmStopRequested.get() &&
+                    alarmGeneration.get() == myGeneration &&
+                    !Thread.currentThread().isInterrupted
+                ) {
                     val count = minOf(chunkSamples, totalSamples - written)
                     for (i in 0 until count) {
                         val globalSample = written + i
@@ -113,7 +118,9 @@ class EmergencyActionManager(private val context: Context) {
                     track?.release()
                 } catch (_: Exception) {
                 }
-                _isAlarmPlaying.value = false
+                if (alarmGeneration.get() == myGeneration) {
+                    _isAlarmPlaying.value = false
+                }
             }
         }
         alarmThread = thread
@@ -122,6 +129,7 @@ class EmergencyActionManager(private val context: Context) {
     }
 
     fun stopAlarm() {
+        alarmGeneration.incrementAndGet()
         alarmStopRequested.set(true)
         alarmThread?.interrupt()
         alarmThread = null
@@ -322,7 +330,7 @@ class EmergencyActionManager(private val context: Context) {
     private suspend fun awaitLegacyCallState(telephonyManager: TelephonyManager) {
         val outcome = CompletableDeferred<Unit>()
         var sawOffhook = false
-        val listener = object : PhoneStateListener() {
+        val listener = object : android.telephony.PhoneStateListener() {
             override fun onCallStateChanged(state: Int, phoneNumber: String?) {
                 when (state) {
                     TelephonyManager.CALL_STATE_OFFHOOK -> sawOffhook = true
@@ -335,7 +343,7 @@ class EmergencyActionManager(private val context: Context) {
             }
         }
         try {
-            telephonyManager.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+            telephonyManager.listen(listener, android.telephony.PhoneStateListener.LISTEN_CALL_STATE)
             val engaged = withTimeoutOrNull(7_000L) {
                 while (!sawOffhook && !outcome.isCompleted) {
                     delay(150L)
@@ -353,7 +361,7 @@ class EmergencyActionManager(private val context: Context) {
             delay(8_000L)
         } finally {
             try {
-                telephonyManager.listen(listener, PhoneStateListener.LISTEN_NONE)
+                telephonyManager.listen(listener, android.telephony.PhoneStateListener.LISTEN_NONE)
             } catch (_: Exception) {
             }
         }
