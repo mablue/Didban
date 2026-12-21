@@ -256,10 +256,16 @@ jobs:
             --ks-key-alias "$KEY_ALIAS" \
             --ks-pass env:STORE_PASSWORD \
             --key-pass env:KEY_PASSWORD
-          if [ ! -s "dist-release/didban-bazaar-v${AUTO_VERSION_NAME}-release.bin" ]; then
+          GENERATED_BIN=$(ls -1t dist-release/*.bin 2>/dev/null | head -n 1 || true)
+          TARGET_BIN="dist-release/didban-bazaar-v${AUTO_VERSION_NAME}-release.bin"
+          if [ -z "$GENERATED_BIN" ] || [ ! -s "$GENERATED_BIN" ]; then
             echo "::error::Failed to generate Cafe Bazaar .bin!"
             exit 1
           fi
+          if [ "$GENERATED_BIN" != "$TARGET_BIN" ]; then
+            mv "$GENERATED_BIN" "$TARGET_BIN"
+          fi
+          echo "Verified Cafe Bazaar .bin: $TARGET_BIN"
 
           ls -lh dist-release/
 

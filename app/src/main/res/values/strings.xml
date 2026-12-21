@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">دیدبان</string>
-    <string name="app_subtitle">تشخیص سریع و کم‌مصرف اجسام برای نابینایان</string>
+    <string name="app_subtitle">تشخیص ساده، تصویری و صوتی اجسام برای نابینایان، کم‌بینایان، کودکان و سالمندان</string>
     <string name="camera_permission_required">برای تشخیص اشیاء اطراف، اجازه دسترسی به دوربین لازم است.</string>
     <string name="grant_permission">اجازه دسترسی به دوربین</string>
     <string name="scanning_active">در حال تشخیص زنده</string>
