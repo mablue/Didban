@@ -1,4 +1,4 @@
-name: Build R8 Split Release APKs
+name: Didban R8 Split Release
 
 on:
   push:
@@ -17,27 +17,34 @@ on:
         required: false
         type: string
 
+concurrency:
+  group: didban-r8-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: write
 
 jobs:
-  build-apks:
+  r8-split-release:
+    name: Test, R8 ABI Split APKs (No Universal) & Bundle
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Load Keystore Credentials & Auto-Versioning
-        id: load-cfg
+      - name: Resolve Keystore Credentials & Auto-Versioning
+        id: meta
         env:
-          GH_MYKET_RSA: ${{ secrets.MYKET_RSA_PUBLIC_KEY }}
-          GH_BAZAAR_RSA: ${{ secrets.BAZAAR_RSA_PUBLIC_KEY }}
           GH_RELEASE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           GH_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
           GH_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          GH_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           INPUT_BASE_VC: ${{ inputs.base_version_code }}
           INPUT_VER_NAME: ${{ inputs.version_name }}
         run: |
+          set -euo pipefail
           KEYSTORE_CREDS="keystore/didban-keystore-credentials.txt"
           CONFIG_FILE="didban-config.txt"
 
@@ -49,22 +56,14 @@ jobs:
             fi
           }
 
-          CFG_MYKET="$(read_kv "$CONFIG_FILE" MYKET_RSA_PUBLIC_KEY)"
-          CFG_BAZAAR="$(read_kv "$CONFIG_FILE" BAZAAR_RSA_PUBLIC_KEY)"
-
-          FINAL_MYKET="${GH_MYKET_RSA:-${CFG_MYKET:-PENDING_MYKET_RSA_KEY}}"
-          FINAL_BAZAAR="${GH_BAZAAR_RSA:-${CFG_BAZAAR:-PENDING_BAZAAR_RSA_KEY}}"
-
-          {
-            echo "MYKET_RSA_PUBLIC_KEY=${FINAL_MYKET}"
-            echo "BAZAAR_RSA_PUBLIC_KEY=${FINAL_BAZAAR}"
-          } > .env
+          # Ensure .env exists for Secrets Gradle Plugin
+          touch .env
 
           KS_FILE="$(read_kv "$KEYSTORE_CREDS" KEYSTORE_FILE)"
           KS_FILE="${KS_FILE:-$(read_kv "$CONFIG_FILE" RELEASE_KEYSTORE_FILE)}"
           KS_FILE="${KS_FILE:-keystore/didban-upload-key.jks}"
 
-          KS_ALIAS="$(read_kv "$KEYSTORE_CREDS" KEY_ALIAS)"
+          KS_ALIAS="${GH_KEY_ALIAS:-$(read_kv "$KEYSTORE_CREDS" KEY_ALIAS)}"
           KS_ALIAS="${KS_ALIAS:-$(read_kv "$CONFIG_FILE" RELEASE_KEY_ALIAS)}"
           KS_ALIAS="${KS_ALIAS:-upload}"
 
@@ -76,24 +75,24 @@ jobs:
 
           KS_B64="${GH_RELEASE_B64:-$(read_kv "$CONFIG_FILE" RELEASE_KEYSTORE_BASE64)}"
           if [ ! -f "$KS_FILE" ] && [ -n "$KS_B64" ]; then
-            echo "Decoding keystore into $KS_FILE..."
+            echo "Decoding release keystore into $KS_FILE..."
             mkdir -p "$(dirname "$KS_FILE")"
             printf '%s' "$KS_B64" | base64 -d > "$KS_FILE"
           fi
 
           if [ ! -f "$KS_FILE" ]; then
-            echo "::error::Release keystore '$KS_FILE' not found in repository!"
+            echo "::error::Release keystore '$KS_FILE' not found!"
             exit 1
           fi
 
           if [ -z "$KS_STORE_PASS" ] || [ -z "$KS_KEY_PASS" ]; then
-            echo "::error::Store/key passwords missing in $KEYSTORE_CREDS!"
+            echo "::error::Release keystore passwords are missing!"
             exit 1
           fi
 
           BASE_VC="${INPUT_BASE_VC:-${GITHUB_RUN_NUMBER}}"
           if ! [[ "$BASE_VC" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::Invalid base_version_code '$BASE_VC' (must be positive integer)."
+            echo "::error::Invalid base_version_code '$BASE_VC' (must be a positive integer)."
             exit 1
           fi
 
@@ -116,8 +115,7 @@ jobs:
             echo "AUTO_VERSION_NAME=$VER_NAME"
           } >> "$GITHUB_ENV"
 
-          echo "Keystore ready: $KS_FILE (alias: $KS_ALIAS)"
-          echo "Auto versioning: versionName=$VER_NAME, baseVersionCode=$BASE_VC"
+          echo "Auto versioning: versionName=$VER_NAME | baseVersionCode=$BASE_VC"
           echo "ABI versionCodes -> armeabi-v7a=$((BASE_VC*10+1)), arm64-v8a=$((BASE_VC*10+2)), x86=$((BASE_VC*10+3)), x86_64=$((BASE_VC*10+4))"
 
       - name: Set up JDK 17
@@ -128,7 +126,12 @@ jobs:
 
       - name: Verify Release Keystore Fingerprint
         run: |
-          keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" | grep -E "Alias name:|Valid from:|SHA1:|SHA256:"
+          set -euo pipefail
+          keytool -list -v \
+            -keystore "$KEYSTORE_PATH" \
+            -storepass "$STORE_PASSWORD" \
+            -alias "$KEY_ALIAS" \
+            | grep -E "Alias name:|Valid from:|SHA1:|SHA256:"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -142,9 +145,10 @@ jobs:
           path: app/src/main/assets/yolov8n.onnx
           key: yolov8n-onnx-640-v1
 
-      - name: Download or export YOLOv8n ONNX model
+      - name: Ensure YOLOv8n ONNX model asset
         if: steps.cache-yolo.outputs.cache-hit != 'true'
         run: |
+          set -euo pipefail
           mkdir -p app/src/main/assets
           if [ ! -s app/src/main/assets/yolov8n.onnx ]; then
             echo "Downloading yolov8n.onnx..."
@@ -164,6 +168,7 @@ jobs:
 
       - name: Ensure debug keystore exists for unit tests
         run: |
+          set -euo pipefail
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
               base64 -d debug.keystore.base64 > debug.keystore
@@ -175,80 +180,127 @@ jobs:
             fi
           fi
 
-      - name: Run unit tests
-        run: gradle :app:testDebugUnitTest
+      - name: Run Unit & Robolectric Tests
+        run: gradle :app:testDebugUnitTest --no-daemon
 
-      - name: Build R8 Split Release APKs (Myket & Cafe Bazaar) & Cafe Bazaar AAB
+      - name: Build R8 Split Release APKs (All 4 CPU ABIs, No Universal)
         run: |
-          mkdir -p dist-release
+          set -euo pipefail
+          rm -rf dist-release && mkdir -p dist-release
+
+          gradle :app:assembleRelease \
+            -PsplitApks=true \
+            -PbaseVersionCode="$AUTO_VERSION_CODE" \
+            -PversionName="$AUTO_VERSION_NAME" \
+            --no-daemon
+
+          # Reject any universal APK
+          if ls app/build/outputs/apk/release/*universal*.apk 1>/dev/null 2>&1; then
+            echo "::error::Universal APK detected! Only per-ABI split APKs are allowed."
+            exit 1
+          fi
+
+          # Verify R8 obfuscation mapping was produced
+          MAPPING_FILE="app/build/outputs/mapping/release/mapping.txt"
+          if [ ! -s "$MAPPING_FILE" ]; then
+            echo "::error::R8 mapping.txt is missing or empty! Verify isMinifyEnabled = true."
+            exit 1
+          fi
+
           BUILD_TOOLS_DIR=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 2>/dev/null | sort -V | tail -n 1 || true)
           AAPT2="${BUILD_TOOLS_DIR}/aapt2"
           APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
 
-          verify_split_apks() {
-            local store_name="$1"
-            local forbidden_perm="$2"
-            local expected_v7=$((AUTO_VERSION_CODE * 10 + 1))
-            local expected_v8=$((AUTO_VERSION_CODE * 10 + 2))
-            local expected_x86=$((AUTO_VERSION_CODE * 10 + 3))
-            local expected_x64=$((AUTO_VERSION_CODE * 10 + 4))
+          EXPECTED_ABIS=("armeabi-v7a" "arm64-v8a" "x86" "x86_64")
+          FOUND_COUNT=0
 
-            if ls app/build/outputs/apk/release/*universal*.apk 1>/dev/null 2>&1; then
-              echo "::error::Universal APK must NOT be generated!"
+          {
+            echo "## Didban R8 Release Summary"
+            echo ""
+            echo "- **Version Name:** \`${AUTO_VERSION_NAME}\`"
+            echo "- **Base Version Code:** \`${AUTO_VERSION_CODE}\`"
+            echo "- **Universal APK:** Disabled (strict per-ABI splits only)"
+            echo "- **R8 Minify & Resource Shrinking:** Enabled"
+            echo ""
+            echo "| ABI | Version Code | Size | File |"
+            echo "| --- | ---: | ---: | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for abi in "${EXPECTED_ABIS[@]}"; do
+            SRC_APK="app/build/outputs/apk/release/app-${abi}-release.apk"
+            if [ ! -s "$SRC_APK" ]; then
+              echo "::error::Missing expected split APK for ABI '$abi': $SRC_APK"
+              exit 1
+            fi
+            OUT_APK="dist-release/didban-${abi}-v${AUTO_VERSION_NAME}-release.apk"
+            cp "$SRC_APK" "$OUT_APK"
+            FOUND_COUNT=$((FOUND_COUNT + 1))
+
+            # Verify APK signature
+            if [ -x "$APKSIGNER" ]; then
+              CERT_OUT=$("$APKSIGNER" verify --print-certs "$OUT_APK")
+              echo "$CERT_OUT" | grep -iE "SHA-256 digest:" || echo "$CERT_OUT"
+            fi
+
+            # Verify only the target ABI's native libs are packaged inside the split APK
+            EXTRA_ABIS=$(unzip -Z1 "$OUT_APK" 'lib/*/*' 2>/dev/null | cut -d'/' -f2 | sort -u | grep -vx "$abi" || true)
+            if [ -n "$EXTRA_ABIS" ]; then
+              echo "::error::Split APK $OUT_APK unexpectedly contains foreign ABI libs: $EXTRA_ABIS"
               exit 1
             fi
 
-            for f in app/build/outputs/apk/release/*.apk; do
-              base=$(basename "$f")
-              abi=$(echo "$base" | sed -E 's/^app-(.*)-release\.apk$/\1/')
-              out="dist-release/didban-${store_name}-${abi}-v${AUTO_VERSION_NAME}-release.apk"
-              cp "$f" "$out"
+            # Verify ABI versionCode priority ordering (64-bit strictly > 32-bit)
+            case "$abi" in
+              armeabi-v7a) EXPECTED_VC=$((AUTO_VERSION_CODE * 10 + 1)) ;;
+              arm64-v8a)   EXPECTED_VC=$((AUTO_VERSION_CODE * 10 + 2)) ;;
+              x86)         EXPECTED_VC=$((AUTO_VERSION_CODE * 10 + 3)) ;;
+              x86_64)      EXPECTED_VC=$((AUTO_VERSION_CODE * 10 + 4)) ;;
+            esac
 
-              if [ -x "$APKSIGNER" ]; then
-                CERT_INFO=$("$APKSIGNER" verify --print-certs "$out")
-                echo "$CERT_INFO" | grep -iE "SHA-256 digest:" || echo "$CERT_INFO"
+            if [ -x "$AAPT2" ]; then
+              BADGING_LINE=$("$AAPT2" dump badging "$OUT_APK" | sed -n '1p')
+              echo "Verified [$abi]: $BADGING_LINE"
+              ACTUAL_VC=$(echo "$BADGING_LINE" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p")
+              if [ "$ACTUAL_VC" != "$EXPECTED_VC" ]; then
+                echo "::error::ABI '$abi' versionCode mismatch: expected $EXPECTED_VC, got $ACTUAL_VC"
+                exit 1
               fi
-
-              if [ -x "$AAPT2" ]; then
-                PERMS=$("$AAPT2" dump permissions "$out")
-                if [ -n "$forbidden_perm" ] && echo "$PERMS" | grep -q "$forbidden_perm"; then
-                  echo "::error::${store_name} APK $out still contains ${forbidden_perm}!"
-                  exit 1
-                fi
-                BADGING_ALL=$("$AAPT2" dump badging "$out")
-                BADGING=$(printf '%s\n' "$BADGING_ALL" | sed -n '1p')
-                echo "${store_name} verified [$abi]: $BADGING"
-                VC=$(echo "$BADGING" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p")
-                case "$abi" in
-                  armeabi-v7a) [ "$VC" = "$expected_v7" ] || { echo "::error::Expected $abi versionCode=$expected_v7, got $VC"; exit 1; } ;;
-                  arm64-v8a)   [ "$VC" = "$expected_v8" ] || { echo "::error::Expected $abi versionCode=$expected_v8, got $VC"; exit 1; } ;;
-                  x86)         [ "$VC" = "$expected_x86" ] || { echo "::error::Expected $abi versionCode=$expected_x86, got $VC"; exit 1; } ;;
-                  x86_64)      [ "$VC" = "$expected_x64" ] || { echo "::error::Expected $abi versionCode=$expected_x64, got $VC"; exit 1; } ;;
-                  *) echo "::error::Unexpected APK ABI '$abi' in $out"; exit 1 ;;
-                esac
+              ACTUAL_VN=$(echo "$BADGING_LINE" | sed -nE "s/.*versionName='([^']+)'.*/\1/p")
+              if [ "$ACTUAL_VN" != "$AUTO_VERSION_NAME" ]; then
+                echo "::error::ABI '$abi' versionName mismatch: expected $AUTO_VERSION_NAME, got $ACTUAL_VN"
+                exit 1
               fi
-            done
-          }
+            fi
 
-          echo "=== 1) Myket R8 Split Release APKs (4 CPU ABIs, no universal APK) ==="
-          gradle :app:assembleRelease -PsplitApks=true -PtargetStore=myket -PbaseVersionCode="$AUTO_VERSION_CODE" -PversionName="$AUTO_VERSION_NAME"
-          verify_split_apks "myket" "PAY_THROUGH_BAZAAR"
+            SIZE_H=$(du -h "$OUT_APK" | awk '{print $1}')
+            echo "| \`${abi}\` | \`${EXPECTED_VC}\` | ${SIZE_H} | \`$(basename "$OUT_APK")\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
 
-          echo "=== 2) Cafe Bazaar R8 Split Release APKs (4 CPU ABIs, Cafe Bazaar versionCode order) ==="
-          gradle :app:assembleRelease -PsplitApks=true -PtargetStore=bazaar -PbaseVersionCode="$AUTO_VERSION_CODE" -PversionName="$AUTO_VERSION_NAME"
-          verify_split_apks "bazaar" "ir.mservices.market.BILLING"
+          # Double check exactly 4 APKs exist
+          ACTUAL_TOTAL=$(ls -1 dist-release/*.apk | wc -l | tr -d ' ')
+          if [ "$FOUND_COUNT" -ne 4 ] || [ "$ACTUAL_TOTAL" -ne 4 ]; then
+            echo "::error::Expected exactly 4 ABI split APKs, found $ACTUAL_TOTAL!"
+            exit 1
+          fi
 
-          echo "=== 3) Cafe Bazaar R8 Android App Bundle (.aab) ==="
-          gradle :app:bundleRelease -PtargetStore=bazaar -PbaseVersionCode="$AUTO_VERSION_CODE" -PversionName="$AUTO_VERSION_NAME"
-          cp app/build/outputs/bundle/release/app-release.aab "dist-release/didban-bazaar-v${AUTO_VERSION_NAME}-release.aab"
+      - name: Build R8 Release AAB & Cafe Bazaar Signed .bin
+        run: |
+          set -euo pipefail
+          gradle :app:bundleRelease \
+            -PbaseVersionCode="$AUTO_VERSION_CODE" \
+            -PversionName="$AUTO_VERSION_NAME" \
+            --no-daemon
 
-          echo "=== 4) Generate Cafe Bazaar .bin via cafebazaar/bundle-signer v0.1.14 ==="
+          AAB_OUT="dist-release/didban-v${AUTO_VERSION_NAME}-release.aab"
+          cp app/build/outputs/bundle/release/app-release.aab "$AAB_OUT"
+
+          # Generate Cafe Bazaar .bin (handles bundle-signer truncating filenames at first dot)
           BUNDLE_SIGNER_JAR="/tmp/bundlesigner-0.1.14.jar"
           curl -fsSL --retry 3 \
             "https://github.com/cafebazaar/bundle-signer/releases/download/v0.1.14/bundlesigner-0.1.14.jar" \
             -o "$BUNDLE_SIGNER_JAR"
           java -jar "$BUNDLE_SIGNER_JAR" genbin -v \
-            --bundle "dist-release/didban-bazaar-v${AUTO_VERSION_NAME}-release.aab" \
+            --bundle "$AAB_OUT" \
             --bin dist-release \
             --v2-signing-enabled true \
             --v3-signing-enabled false \
@@ -256,8 +308,9 @@ jobs:
             --ks-key-alias "$KEY_ALIAS" \
             --ks-pass env:STORE_PASSWORD \
             --key-pass env:KEY_PASSWORD
+
           GENERATED_BIN=$(ls -1t dist-release/*.bin 2>/dev/null | head -n 1 || true)
-          TARGET_BIN="dist-release/didban-bazaar-v${AUTO_VERSION_NAME}-release.bin"
+          TARGET_BIN="dist-release/didban-v${AUTO_VERSION_NAME}-bazaar.bin"
           if [ -z "$GENERATED_BIN" ] || [ ! -s "$GENERATED_BIN" ]; then
             echo "::error::Failed to generate Cafe Bazaar .bin!"
             exit 1
@@ -265,29 +318,40 @@ jobs:
           if [ "$GENERATED_BIN" != "$TARGET_BIN" ]; then
             mv "$GENERATED_BIN" "$TARGET_BIN"
           fi
-          echo "Verified Cafe Bazaar .bin: $TARGET_BIN"
 
+          # Generate SHA-256 checksums for all release files
+          (cd dist-release && sha256sum *.apk *.aab *.bin > SHA256SUMS.txt)
           ls -lh dist-release/
 
-      - name: Publish Tagged Release (R8 Split APKs + Cafe Bazaar AAB/.bin)
+      - name: Upload R8 Split APKs, Bundle & Mapping Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: didban-r8-v${{ env.AUTO_VERSION_NAME }}-vc${{ env.AUTO_VERSION_CODE }}
+          retention-days: 30
+          path: |
+            dist-release/*
+            app/build/outputs/mapping/release/mapping.txt
+
+      - name: Publish Tagged GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist-release/*
           generate_release_notes: true
 
-      - name: Publish Latest Build to Rolling GitHub Release
+      - name: Publish Rolling Latest GitHub Release
         if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
           name: "didban v${{ env.AUTO_VERSION_NAME }} (R8 Split Releases)"
           body: |
-            Auto-versioned R8 Release builds signed with `keystore/didban-upload-key.jks`:
-            - Version Name: `${{ env.AUTO_VERSION_NAME }}` (Base Code: `${{ env.AUTO_VERSION_CODE }}`)
-            - Cafe Bazaar ABI versionCode order: `armeabi-v7a` (`*1`) < `arm64-v8a` (`*2`) < `x86` (`*3`) < `x86_64` (`*4`)
-            - Per-architecture split APKs only (no Universal APK): Myket & Cafe Bazaar (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`)
-            - Cafe Bazaar Android App Bundle (`.aab`) + signed `.bin`
+            Unified auto-run & auto-versioned R8 release build:
+            - **Version Name:** `${{ env.AUTO_VERSION_NAME }}` (Base Code: `${{ env.AUTO_VERSION_CODE }}`)
+            - **ABI Version Codes (64-bit > 32-bit):** `armeabi-v7a` (`*1`) < `arm64-v8a` (`*2`) < `x86` (`*3`) < `x86_64` (`*4`)
+            - **Split APKs Only (No Universal APK):** `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`
+            - **App Bundle:** `.aab` + Cafe Bazaar signed `.bin`
+            - **Integrity:** `SHA256SUMS.txt` included (R8 `mapping.txt` archived in workflow artifacts)
           prerelease: true
           make_latest: "true"
           files: dist-release/*

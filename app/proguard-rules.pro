@@ -1,7 +1,8 @@
 # R8 optimization & keep rules for Didban Vision
 
 -keepattributes SourceFile,LineNumberTable
--keepattributes *Annotation*
+-renamesourcefileattribute SourceFile
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
 # Preserve @Keep annotated classes and members
 -keep class androidx.annotation.Keep
@@ -11,6 +12,11 @@
 }
 -keepclasseswithmembers class * {
     @androidx.annotation.Keep <fields>;
+}
+
+# Preserve JNI native method names across all CPU ABIs
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
 }
 
 # Embedded offline eSpeak-NG 1.52.0 JNI bridge
