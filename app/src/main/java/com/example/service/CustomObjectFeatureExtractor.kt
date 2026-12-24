@@ -2,26 +2,36 @@ package com.example.service
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import com.example.model.CalibrationFeedback
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Generates augmented training views (rotations, mirror flip, crops, lighting/color shifts)
- * from 1-2 user photos and extracts compact, L2-normalized 144-dim visual prototypes
- * combining center-weighted HSV histograms, Sobel edge-orientation (HOG) descriptors,
- * and a 4x4 opponent-color spatial layout.
+ * Generates 18 augmented training views (multiple rotations, mirror flip, multi-scale/offset crops,
+ * lighting/color shifts, mild & soft blur, sharpening + subtle sensor grain) from each user photo
+ * and extracts compact, L2-normalized 180-dim visual prototypes combining:
+ *  - center-weighted HSV & normalized luminance histograms
+ *  - 2x2 + global Sobel edge-orientation (HOG) descriptors
+ *  - 4x4 opponent-color spatial layout
+ *  - 3x3 local gradient magnitude variance & directional edge-coherence texture block
  *
- * Designed to run fast on mobile CPUs (~1ms per frame) with zero overheating.
+ * Pure IntArray pixel math runs fast on mobile CPUs and deterministically in JVM/Robolectric tests.
  */
 object CustomObjectFeatureExtractor {
 
-    const val FEATURE_DIM = 144
+    const val FEATURE_DIM = 180
+    const val MIN_MATCH_THRESHOLD = 0.55f
+    const val MAX_MATCH_THRESHOLD = 0.95f
+    const val DEFAULT_MATCH_THRESHOLD = 0.78f
+
     private const val DESCRIPTOR_SIZE = 64
     private const val MIN_EDGE_ENERGY = 0.018f
     private const val MIN_COLOR_STD = 0.035f
@@ -35,6 +45,19 @@ object CustomObjectFeatureExtractor {
     data class FrameProbeResult(
         val hasEnoughDetail: Boolean,
         val descriptors: List<FloatArray>
+    )
+
+    data class PrototypeMatchScore(
+        val finalScore: Float,
+        val positiveScore: Float,
+        val negativePenalty: Float,
+        val bestProbeDescriptor: FloatArray?
+    )
+
+    data class CalibrationSuggestion(
+        val newThreshold: Float,
+        val addNegativeFrame: Boolean,
+        val explanationFa: String
     )
 
     private class PixelBuffer(
@@ -65,7 +88,7 @@ object CustomObjectFeatureExtractor {
             prototypes.add(fallback)
         }
 
-        val thumbBuf = createCenterCropScaled(src, cropFraction = 0.92f, targetSize = 160)
+        val thumbBuf = createCenterCropScaled(src, cropFraction = 0.92f, targetSize = 180)
         val thumb = Bitmap.createBitmap(thumbBuf.width, thumbBuf.height, Bitmap.Config.ARGB_8888)
         thumb.setPixels(thumbBuf.pixels, 0, thumbBuf.width, 0, 0, thumbBuf.width, thumbBuf.height)
 
@@ -109,21 +132,64 @@ object CustomObjectFeatureExtractor {
         return dot.coerceIn(-1f, 1f)
     }
 
+    fun computeCentroid(prototypes: List<FloatArray>): FloatArray {
+        val centroid = FloatArray(FEATURE_DIM)
+        if (prototypes.isEmpty()) return centroid
+        var count = 0
+        for (p in prototypes) {
+            if (p.size == FEATURE_DIM) {
+                for (i in 0 until FEATURE_DIM) {
+                    centroid[i] += p[i]
+                }
+                count++
+            }
+        }
+        if (count > 0) {
+            normalizeSlice(centroid, 0, FEATURE_DIM, weight = 1f)
+        }
+        return centroid
+    }
+
     /**
-     * Scores a live frame's multi-crop probe descriptors against one custom object's
-     * augmented prototype bank using prototypical top-K averaging so a single noisy
-     * crop doesn't cause false positives.
+     * Backward-compatible scorer delegating to [scorePrototypesWithNegatives].
      */
     fun scorePrototypes(
         frameDescriptors: List<FloatArray>,
         objectPrototypes: List<FloatArray>
     ): Float {
-        if (frameDescriptors.isEmpty() || objectPrototypes.isEmpty()) return 0f
+        return scorePrototypesWithNegatives(
+            frameDescriptors = frameDescriptors,
+            positivePrototypes = objectPrototypes,
+            negativePrototypes = emptyList()
+        ).finalScore
+    }
 
-        var bestProbeScore = 0f
+    /**
+     * Combines top-K positive prototype similarity with positive centroid similarity,
+     * and subtracts a margin penalty whenever the frame matches user-rejected negative
+     * ("NOT this object") background prototypes.
+     */
+    fun scorePrototypesWithNegatives(
+        frameDescriptors: List<FloatArray>,
+        positivePrototypes: List<FloatArray>,
+        negativePrototypes: List<FloatArray>,
+        cachedPositiveCentroid: FloatArray? = null
+    ): PrototypeMatchScore {
+        if (frameDescriptors.isEmpty() || positivePrototypes.isEmpty()) {
+            return PrototypeMatchScore(0f, 0f, 0f, null)
+        }
+
+        val centroid = cachedPositiveCentroid
+            ?.takeIf { it.size == FEATURE_DIM }
+            ?: computeCentroid(positivePrototypes)
+
+        val k = min(4, positivePrototypes.size)
+        var bestResult = PrototypeMatchScore(0f, 0f, 0f, frameDescriptors.first())
+
         for (probe in frameDescriptors) {
-            val topScores = FloatArray(min(3, objectPrototypes.size)) { -1f }
-            for (proto in objectPrototypes) {
+            if (probe.size != FEATURE_DIM) continue
+            val topScores = FloatArray(k) { -1f }
+            for (proto in positivePrototypes) {
                 val sim = cosineSimilarity(probe, proto)
                 if (sim > topScores[topScores.lastIndex]) {
                     topScores[topScores.lastIndex] = sim
@@ -136,6 +202,7 @@ object CustomObjectFeatureExtractor {
                     }
                 }
             }
+
             var sum = 0f
             var count = 0
             for (s in topScores) {
@@ -144,26 +211,106 @@ object CustomObjectFeatureExtractor {
                     count++
                 }
             }
-            if (count > 0) {
-                val avg = sum / count
-                if (avg > bestProbeScore) bestProbeScore = avg
+            val topKAvg = if (count > 0) sum / count else 0f
+            val centroidSim = cosineSimilarity(probe, centroid).coerceAtLeast(0f)
+            val positiveScore = (0.78f * topKAvg + 0.22f * centroidSim).coerceIn(0f, 1f)
+
+            var negPenalty = 0f
+            if (negativePrototypes.isNotEmpty()) {
+                var maxNeg = -1f
+                for (neg in negativePrototypes) {
+                    val sim = cosineSimilarity(probe, neg)
+                    if (sim > maxNeg) maxNeg = sim
+                }
+                if (maxNeg > 0.56f) {
+                    val basePen = ((maxNeg - 0.56f) / 0.44f).coerceIn(0f, 1f) * 0.42f
+                    val relativeMargin = (maxNeg - positiveScore + 0.06f).coerceIn(0f, 0.30f) * 0.65f
+                    negPenalty = (basePen + relativeMargin).coerceIn(0f, 0.60f)
+                }
+            }
+
+            val finalScore = (positiveScore - negPenalty).coerceIn(0f, 1f)
+            if (finalScore > bestResult.finalScore || bestResult.bestProbeDescriptor == null) {
+                bestResult = PrototypeMatchScore(
+                    finalScore = finalScore,
+                    positiveScore = positiveScore,
+                    negativePenalty = negPenalty,
+                    bestProbeDescriptor = probe
+                )
             }
         }
-        return bestProbeScore.coerceIn(0f, 1f)
+        return bestResult
+    }
+
+    /**
+     * Pure auto-tuning recommendation helper for interactive calibration feedback.
+     */
+    fun suggestCalibrationUpdate(
+        currentThreshold: Float,
+        measuredSimilarity: Float?,
+        feedback: CalibrationFeedback
+    ): CalibrationSuggestion {
+        val clampedCurrent = currentThreshold.coerceIn(MIN_MATCH_THRESHOLD, MAX_MATCH_THRESHOLD)
+        return when (feedback) {
+            CalibrationFeedback.FALSE_POSITIVE -> {
+                val target = if (measuredSimilarity != null) {
+                    max(clampedCurrent + 0.05f, measuredSimilarity + 0.04f)
+                } else {
+                    clampedCurrent + 0.06f
+                }.coerceIn(MIN_MATCH_THRESHOLD, MAX_MATCH_THRESHOLD)
+                val pct = (target * 100f).roundToInt()
+                CalibrationSuggestion(
+                    newThreshold = target,
+                    addNegativeFrame = true,
+                    explanationFa = "این صحنه به عنوان «نباید تشخیص دهد» ذخیره شد و حساسیت دقیق‌تر ($pct٪) شد تا اشتباه نگوید."
+                )
+            }
+
+            CalibrationFeedback.MISSED_DETECTION -> {
+                val target = if (measuredSimilarity != null && measuredSimilarity in 0.30f..clampedCurrent) {
+                    min(clampedCurrent - 0.04f, measuredSimilarity - 0.03f)
+                } else {
+                    clampedCurrent - 0.06f
+                }.coerceIn(MIN_MATCH_THRESHOLD, MAX_MATCH_THRESHOLD)
+                val pct = (target * 100f).roundToInt()
+                CalibrationSuggestion(
+                    newThreshold = target,
+                    addNegativeFrame = false,
+                    explanationFa = "حساسیت راحت‌تر ($pct٪) شد تا شیء را ساده‌تر تشخیص دهد. می‌توانید یک عکس جدید هم اضافه کنید."
+                )
+            }
+
+            CalibrationFeedback.CONFIRMED_GOOD -> {
+                val pct = (clampedCurrent * 100f).roundToInt()
+                CalibrationSuggestion(
+                    newThreshold = clampedCurrent,
+                    addNegativeFrame = false,
+                    explanationFa = "عالی! تشخیص درست تایید شد (حساسیت فعلی: $pct٪)."
+                )
+            }
+        }
     }
 
     private fun buildAugmentedBuffers(base: PixelBuffer): List<Pair<String, PixelBuffer>> {
         return listOf(
             "اصلی" to base,
-            "چرخش ۱۲- درجه" to rotateBuffer(base, -12f),
-            "چرخش ۱۲+ درجه" to rotateBuffer(base, 12f),
-            "چرخش ۲۵- درجه" to rotateBuffer(base, -25f),
-            "چرخش ۲۵+ درجه" to rotateBuffer(base, 25f),
+            "چرخش ۱۰- درجه" to rotateBuffer(base, -10f),
+            "چرخش ۱۰+ درجه" to rotateBuffer(base, 10f),
+            "چرخش ۲۰- درجه" to rotateBuffer(base, -20f),
+            "چرخش ۲۰+ درجه" to rotateBuffer(base, 20f),
+            "چرخش ۳۵- درجه" to rotateBuffer(base, -35f),
+            "چرخش ۳۵+ درجه" to rotateBuffer(base, 35f),
             "آینه‌ای" to flipHorizontalBuffer(base),
-            "برش نزدیک" to createCenterCropScaled(base, cropFraction = 0.76f, targetSize = base.width),
-            "برش جابه‌جا" to createOffsetCropScaled(base, cropFraction = 0.82f, offsetXFrac = 0.07f, offsetYFrac = -0.05f, targetSize = base.width),
-            "روشنایی بالا" to applyColorAdjustBuffer(base, brightness = 28f, contrast = 1.14f, warmShift = 0f),
-            "روشنایی کم و گرم" to applyColorAdjustBuffer(base, brightness = -26f, contrast = 1.05f, warmShift = 16f)
+            "برش نزدیک" to createCenterCropScaled(base, cropFraction = 0.72f, targetSize = base.width),
+            "برش خیلی نزدیک" to createCenterCropScaled(base, cropFraction = 0.58f, targetSize = base.width),
+            "برش راست" to createOffsetCropScaled(base, cropFraction = 0.80f, offsetXFrac = 0.08f, offsetYFrac = -0.04f, targetSize = base.width),
+            "برش چپ" to createOffsetCropScaled(base, cropFraction = 0.80f, offsetXFrac = -0.08f, offsetYFrac = 0.05f, targetSize = base.width),
+            "روشنایی بالا" to applyColorAdjustBuffer(base, brightness = 28f, contrast = 1.15f, warmShift = 0f, saturationScale = 1.06f),
+            "کم‌نور و گرم" to applyColorAdjustBuffer(base, brightness = -26f, contrast = 1.06f, warmShift = 18f, saturationScale = 1.02f),
+            "نور سرد داخلی" to applyColorAdjustBuffer(base, brightness = 8f, contrast = 0.96f, warmShift = -16f, saturationScale = 0.80f),
+            "تاری ملایم" to applyBoxBlurBuffer(base, radius = 1),
+            "تاری نرم" to applyBoxBlurBuffer(base, radius = 2),
+            "تیزسازی و نویز" to applySharpenAndGrainBuffer(base)
         )
     }
 
@@ -187,15 +334,16 @@ object CustomObjectFeatureExtractor {
         val hsv = FloatArray(3)
         val vec = FloatArray(FEATURE_DIM)
 
-        // Layout:
-        // [0..23]   24-bin saturation-weighted Hue histogram (center Gaussian weighted)
+        // Layout (180 dims):
+        // [0..23]    24-bin saturation-weighted Hue histogram (center Gaussian weighted)
         // [24..31]   8-bin Saturation histogram
         // [32..39]   8-bin Value histogram
         // [40..47]   8-bin contrast-normalized luminance histogram
         // [48..79]   2x2 grid x 8-bin Sobel gradient orientation histogram (HOG)
         // [80..87]   Global center-weighted 8-bin gradient orientation histogram
-        // [88..95]   Edge energy stats across 2x2 quadrants + global mean/std
+        // [88..95]   Edge energy stats across 2x2 quadrants + global mean/std/weight
         // [96..143]  4x4 spatial opponent-color layout (L, a=R-G, b=0.5(R+G)-B)
+        // [144..179] 3x3 local gradient magnitude mean/std & directional edge-coherence texture
 
         val cx = width * 0.5f
         val cy = height * 0.5f
@@ -234,9 +382,9 @@ object CustomObjectFeatureExtractor {
                 vec[32 + vBin] += spatialW
 
                 // 4x4 spatial opponent-color layout
-                val gx = (x * 4 / width).coerceIn(0, 3)
-                val gy = (y * 4 / height).coerceIn(0, 3)
-                val cellOffset = 96 + (gy * 4 + gx) * 3
+                val gxCell = (x * 4 / width).coerceIn(0, 3)
+                val gyCell = (y * 4 / height).coerceIn(0, 3)
+                val cellOffset = 96 + (gyCell * 4 + gxCell) * 3
                 val rf = r / 255f
                 val gf = g / 255f
                 val bf = b / 255f
@@ -257,16 +405,24 @@ object CustomObjectFeatureExtractor {
             vec[40 + bin] += 1f
         }
 
-        // Sobel gradient orientation histograms (shape/edge robustness)
+        // Sobel gradient orientation histograms + 3x3 texture coherence accumulators
         val quadEnergy = FloatArray(4)
         val quadCount = IntArray(4)
+        val texMagSum = FloatArray(9)
+        val texMagSqSum = FloatArray(9)
+        val texHvSum = FloatArray(9)
+        val texDiagSum = FloatArray(9)
+        val texCount = IntArray(9)
         var totalEnergy = 0f
 
         for (y in 1 until height - 1) {
             val qy = if (y < height / 2) 0 else 1
+            val ty = (y * 3 / height).coerceIn(0, 2)
             for (x in 1 until width - 1) {
                 val qx = if (x < width / 2) 0 else 1
                 val qIdx = qy * 2 + qx
+                val tx = (x * 3 / width).coerceIn(0, 2)
+                val tIdx = ty * 3 + tx
 
                 val gx = -gray[(y - 1) * width + (x - 1)] + gray[(y - 1) * width + (x + 1)] -
                     2f * gray[y * width + (x - 1)] + 2f * gray[y * width + (x + 1)] -
@@ -282,6 +438,14 @@ object CustomObjectFeatureExtractor {
                 quadEnergy[qIdx] += mag
                 quadCount[qIdx]++
 
+                texMagSum[tIdx] += mag
+                texMagSqSum[tIdx] += mag * mag
+                val absGx = abs(gx)
+                val absGy = abs(gy)
+                texHvSum[tIdx] += (absGx - absGy)
+                texDiagSum[tIdx] += (abs(gx + gy) - abs(gx - gy))
+                texCount[tIdx]++
+
                 var angle = atan2(gy, gx)
                 if (angle < 0f) angle += PI.toFloat()
                 val bin = ((angle / PI.toFloat()) * 8f).toInt().coerceIn(0, 7)
@@ -292,10 +456,9 @@ object CustomObjectFeatureExtractor {
 
         val innerCount = max(1, (width - 2) * (height - 2))
         val meanEdgeEnergy = totalEnergy / innerCount
-
         val hasEnoughDetail = meanEdgeEnergy >= MIN_EDGE_ENERGY || lumaStd >= MIN_COLOR_STD
 
-        // Normalize each block independently so color, shape, and layout carry balanced weight
+        // Normalize each block independently so color, shape, layout, and texture carry balanced weight
         normalizeSlice(vec, 0, 24, weight = 1.15f)     // Hue
         normalizeSlice(vec, 24, 8, weight = 0.50f)     // Saturation
         normalizeSlice(vec, 32, 8, weight = 0.35f)     // Value
@@ -320,6 +483,22 @@ object CustomObjectFeatureExtractor {
             vec[base + 2] /= cellPixels
         }
         normalizeSlice(vec, 96, 48, weight = 1.05f)    // 4x4 opponent color layout
+
+        // 3x3 gradient magnitude mean/std & directional coherence texture block
+        for (t in 0 until 9) {
+            val c = max(1, texCount[t])
+            val meanMag = texMagSum[t] / c
+            val varMag = max(0f, texMagSqSum[t] / c - meanMag * meanMag)
+            val stdMag = sqrt(varMag)
+            val hvCoherence = texHvSum[t] / c
+            val diagBalance = meanMag - (texDiagSum[t] / c)
+            val offset = 144 + t * 4
+            vec[offset] = meanMag
+            vec[offset + 1] = stdMag
+            vec[offset + 2] = hvCoherence
+            vec[offset + 3] = diagBalance
+        }
+        normalizeSlice(vec, 144, 36, weight = 0.72f)   // 3x3 texture coherence
 
         // Final full-vector L2 normalization for fast cosine dot-product
         normalizeSlice(vec, 0, FEATURE_DIM, weight = 1f)
@@ -489,19 +668,133 @@ object CustomObjectFeatureExtractor {
         source: PixelBuffer,
         brightness: Float,
         contrast: Float,
-        warmShift: Float
+        warmShift: Float,
+        saturationScale: Float = 1f
     ): PixelBuffer {
         val src = source.pixels
         val out = IntArray(src.size)
         val t = (-0.5f * contrast + 0.5f) * 255f + brightness
         for (i in src.indices) {
             val px = src[i]
-            val r = (((px ushr 16) and 0xFF) * contrast + t + warmShift).toInt().coerceIn(0, 255)
-            val g = (((px ushr 8) and 0xFF) * contrast + t).toInt().coerceIn(0, 255)
-            val b = ((px and 0xFF) * contrast + t - warmShift * 0.6f).toInt().coerceIn(0, 255)
-            out[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            var r = ((px ushr 16) and 0xFF) * contrast + t + warmShift
+            var g = ((px ushr 8) and 0xFF) * contrast + t
+            var b = (px and 0xFF) * contrast + t - warmShift * 0.6f
+            if (saturationScale != 1f) {
+                val gray = 0.299f * r + 0.587f * g + 0.114f * b
+                r = gray + (r - gray) * saturationScale
+                g = gray + (g - gray) * saturationScale
+                b = gray + (b - gray) * saturationScale
+            }
+            val ri = r.toInt().coerceIn(0, 255)
+            val gi = g.toInt().coerceIn(0, 255)
+            val bi = b.toInt().coerceIn(0, 255)
+            out[i] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
         }
         return PixelBuffer(source.width, source.height, out)
+    }
+
+    private fun applyBoxBlurBuffer(source: PixelBuffer, radius: Int): PixelBuffer {
+        val w = source.width
+        val h = source.height
+        val src = source.pixels
+        val tmp = IntArray(src.size)
+        val out = IntArray(src.size)
+
+        // Separable horizontal pass
+        for (y in 0 until h) {
+            val rowOffset = y * w
+            for (x in 0 until w) {
+                var rSum = 0
+                var gSum = 0
+                var bSum = 0
+                var cnt = 0
+                val xStart = max(0, x - radius)
+                val xEnd = min(w - 1, x + radius)
+                for (kx in xStart..xEnd) {
+                    val px = src[rowOffset + kx]
+                    rSum += (px ushr 16) and 0xFF
+                    gSum += (px ushr 8) and 0xFF
+                    bSum += px and 0xFF
+                    cnt++
+                }
+                tmp[rowOffset + x] = (0xFF shl 24) or
+                    ((rSum / cnt) shl 16) or
+                    ((gSum / cnt) shl 8) or
+                    (bSum / cnt)
+            }
+        }
+
+        // Separable vertical pass
+        for (y in 0 until h) {
+            val yStart = max(0, y - radius)
+            val yEnd = min(h - 1, y + radius)
+            val rowOffset = y * w
+            for (x in 0 until w) {
+                var rSum = 0
+                var gSum = 0
+                var bSum = 0
+                var cnt = 0
+                for (ky in yStart..yEnd) {
+                    val px = tmp[ky * w + x]
+                    rSum += (px ushr 16) and 0xFF
+                    gSum += (px ushr 8) and 0xFF
+                    bSum += px and 0xFF
+                    cnt++
+                }
+                out[rowOffset + x] = (0xFF shl 24) or
+                    ((rSum / cnt) shl 16) or
+                    ((gSum / cnt) shl 8) or
+                    (bSum / cnt)
+            }
+        }
+        return PixelBuffer(w, h, out)
+    }
+
+    private fun applySharpenAndGrainBuffer(source: PixelBuffer): PixelBuffer {
+        val w = source.width
+        val h = source.height
+        val src = source.pixels
+        val out = IntArray(src.size)
+        var seed = 0x5A179F31
+
+        for (y in 0 until h) {
+            val rowOffset = y * w
+            val yUp = max(0, y - 1) * w
+            val yDn = min(h - 1, y + 1) * w
+            for (x in 0 until w) {
+                val xLt = max(0, x - 1)
+                val xRt = min(w - 1, x + 1)
+
+                val c = src[rowOffset + x]
+                val up = src[yUp + x]
+                val dn = src[yDn + x]
+                val lt = src[rowOffset + xLt]
+                val rt = src[rowOffset + xRt]
+
+                // Deterministic lightweight LCG grain in [-7..+7]
+                seed = seed * 1664525 + 1013904223
+                val grain = ((seed ushr 24) and 0x0F) - 7
+
+                val r = (((c ushr 16) and 0xFF) * 5 -
+                    ((up ushr 16) and 0xFF) -
+                    ((dn ushr 16) and 0xFF) -
+                    ((lt ushr 16) and 0xFF) -
+                    ((rt ushr 16) and 0xFF) + grain).coerceIn(0, 255)
+                val g = (((c ushr 8) and 0xFF) * 5 -
+                    ((up ushr 8) and 0xFF) -
+                    ((dn ushr 8) and 0xFF) -
+                    ((lt ushr 8) and 0xFF) -
+                    ((rt ushr 8) and 0xFF) + grain).coerceIn(0, 255)
+                val b = ((c and 0xFF) * 5 -
+                    (up and 0xFF) -
+                    (dn and 0xFF) -
+                    (lt and 0xFF) -
+                    (rt and 0xFF) + grain).coerceIn(0, 255)
+
+                out[rowOffset + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        return PixelBuffer(w, h, out)
     }
 
     private fun bilerpArgb(p00: Int, p10: Int, p01: Int, p11: Int, fx: Float, fy: Float): Int {

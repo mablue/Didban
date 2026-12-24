@@ -440,13 +440,16 @@ class ExampleRobolectricTest {
         val (summary, augNames) = trainResult!!
         assertEquals("کیف پول آبی", summary.labelFa)
         assertEquals(1, summary.sourcePhotoCount)
-        assertTrue("Expected multiple augmented samples, got ${summary.augmentedSampleCount}", summary.augmentedSampleCount >= 6)
-        assertTrue(augNames.isNotEmpty())
+        assertTrue("Expected >= 12 augmented samples, got ${summary.augmentedSampleCount}", summary.augmentedSampleCount >= 12)
+        assertTrue(augNames.any { it.contains("تاری") })
+        assertTrue(augNames.any { it.contains("چرخش") })
+        assertTrue(augNames.any { it.contains("تیزسازی") })
 
         // Reload from disk to verify persistence
         val reloadedDb = com.example.service.CustomObjectDatabase(context)
         assertEquals(1, reloadedDb.summaries.value.size)
         assertEquals("کیف پول آبی", reloadedDb.summaries.value.first().labelFa)
+        assertEquals(1, reloadedDb.summaries.value.first().photos.size)
 
         // Matching the same object bitmap should succeed with high confidence
         val matches = reloadedDb.matchFrame(bmp, minSimilarity = 0.72f)
@@ -473,12 +476,96 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `custom object auto-tuner handles negative rejection, missed threshold, rename, and photo deletion`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = com.example.service.CustomObjectDatabase(context)
+        db.clearAll()
+
+        fun makePattern(bg: Int, accent: Int, shapeStripe: Boolean): android.graphics.Bitmap {
+            val bmp = android.graphics.Bitmap.createBitmap(128, 128, android.graphics.Bitmap.Config.ARGB_8888)
+            val pixels = IntArray(128 * 128)
+            for (y in 0 until 128) {
+                for (x in 0 until 128) {
+                    pixels[y * 128 + x] = when {
+                        shapeStripe && y in 20..108 && (x / 12) % 2 == 0 -> accent
+                        !shapeStripe && x in 20..108 && y in 20..68 -> accent
+                        else -> bg
+                    }
+                }
+            }
+            bmp.setPixels(pixels, 0, 128, 0, 0, 128, 128)
+            return bmp
+        }
+
+        val objBmp1 = makePattern(android.graphics.Color.rgb(20, 130, 60), android.graphics.Color.rgb(240, 220, 50), shapeStripe = false)
+        val objBmp2 = makePattern(android.graphics.Color.rgb(25, 140, 70), android.graphics.Color.rgb(235, 200, 40), shapeStripe = false)
+        val bgBmp = makePattern(android.graphics.Color.rgb(180, 45, 50), android.graphics.Color.rgb(240, 240, 240), shapeStripe = true)
+
+        val trained = db.trainFromPhoto("جعبه دارو", objBmp1)!!
+        val objId = trained.first.id
+        db.trainFromPhoto("جعبه دارو", objBmp2, targetId = objId)
+
+        val afterTwo = db.summaries.value.first()
+        assertEquals(2, afterTwo.sourcePhotoCount)
+        assertEquals(2, afterTwo.photos.size)
+
+        // Delete first photo -> only 1 remains; deleting last remaining photo is blocked
+        assertTrue(db.deletePhotoFromObject(objId, afterTwo.photos.first().id))
+        val afterOne = db.summaries.value.first()
+        assertEquals(1, afterOne.sourcePhotoCount)
+        assertEquals(false, db.deletePhotoFromObject(objId, afterOne.photos.first().id))
+
+        // Rename persists across reload
+        assertTrue(db.renameObject(objId, "قوطی دارو سبز"))
+        val initialThreshold = db.summaries.value.first().matchThreshold
+
+        // Reject false positive background -> stores negative prototype, raises threshold, lowers score on bgBmp
+        val beforeBgScore = db.evaluateLiveFrame(objId, bgBmp)!!.rawSimilarity
+        val negResult = db.applyCalibrationFeedback(
+            objectId = objId,
+            feedback = com.example.model.CalibrationFeedback.FALSE_POSITIVE,
+            frameBitmap = bgBmp
+        )!!
+        assertTrue(negResult.threshold > initialThreshold)
+        assertTrue("Expected negative penalty to lower score", negResult.rawSimilarity <= beforeBgScore + 0.01f)
+        assertEquals(1, db.summaries.value.first().negativeSampleCount)
+
+        // Missed detection lowers threshold
+        val thresholdBeforeMiss = db.summaries.value.first().matchThreshold
+        val missResult = db.applyCalibrationFeedback(
+            objectId = objId,
+            feedback = com.example.model.CalibrationFeedback.MISSED_DETECTION,
+            frameBitmap = null
+        )!!
+        assertTrue(missResult.threshold < thresholdBeforeMiss)
+
+        // Reload and verify rename, threshold, and negative sample count persisted
+        val reloaded = com.example.service.CustomObjectDatabase(context)
+        val persisted = reloaded.summaries.value.first()
+        assertEquals("قوطی دارو سبز", persisted.labelFa)
+        assertEquals(1, persisted.negativeSampleCount)
+        assertEquals(missResult.threshold, persisted.matchThreshold, 0.001f)
+
+        // Reset calibration clears negative bank and returns default threshold
+        assertTrue(reloaded.resetObjectCalibration(objId))
+        val reset = reloaded.summaries.value.first()
+        assertEquals(0, reset.negativeSampleCount)
+        assertEquals(com.example.service.CustomObjectDatabase.DEFAULT_MATCH_THRESHOLD, reset.matchThreshold, 0.001f)
+
+        reloaded.clearAll()
+        objBmp1.recycle()
+        objBmp2.recycle()
+        bgBmp.recycle()
+    }
+
+    @Test
     fun `custom feature extractor rejects blank flat frame to prevent false positives`() {
         val flatPixels = IntArray(64 * 64) { android.graphics.Color.rgb(120, 120, 120) }
-        val (hasDetail, _) = com.example.service.CustomObjectFeatureExtractor.computeDescriptorFromPixels(
+        val (hasDetail, vec) = com.example.service.CustomObjectFeatureExtractor.computeDescriptorFromPixels(
             flatPixels, 64, 64
         )
         assertEquals(false, hasDetail)
+        assertEquals(com.example.service.CustomObjectFeatureExtractor.FEATURE_DIM, vec.size)
     }
 
     @Test

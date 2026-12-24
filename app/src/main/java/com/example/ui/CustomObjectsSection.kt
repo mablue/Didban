@@ -11,10 +11,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,22 +23,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,31 +44,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.CustomObjectSummary
-import androidx.compose.ui.res.painterResource
 import com.example.ui.theme.AmberPrimary
-import com.example.ui.theme.DangerRed
 import com.example.ui.theme.RadarCyan
 import com.example.ui.theme.SafeGreen
 import com.example.ui.theme.SafeGreenDark
 import com.example.ui.theme.SurfaceBorder
-import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -91,6 +78,11 @@ fun CustomObjectsSection(
     onCaptureFromCamera: (labelFa: String, targetId: String?) -> Unit,
     onTrainFromBitmap: (labelFa: String, bitmap: Bitmap, targetId: String?) -> Unit,
     onToggleCustomObject: (String, Boolean) -> Unit,
+    onRenameCustomObject: (String, String) -> Unit,
+    onSetCustomObjectThreshold: (String, Float) -> Unit,
+    onDeleteCustomObjectPhoto: (String, String) -> Unit,
+    onResetCustomObjectCalibration: (String) -> Unit,
+    onOpenCalibrationTest: (String) -> Unit,
     onDeleteCustomObject: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -133,7 +125,7 @@ fun CustomObjectsSection(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(126.dp)
+                    .height(120.dp)
                     .clip(RoundedCornerShape(14.dp))
             )
 
@@ -148,18 +140,18 @@ fun CustomObjectsSection(
                     modifier = Modifier.size(24.dp)
                 )
                 Text(
-                    text = "یاد دادن شیء جدید با عکس",
+                    text = "یاد دادن شیء جدید (۱۸ افکت هوشمند)",
                     color = TextPrimary,
-                    fontSize = 17.sp,
+                    fontSize = 16.5.sp,
                     fontWeight = FontWeight.Black
                 )
             }
 
             Text(
-                text = "اسم را بنویسید و ۱ تا ۲ عکس بگیرید تا برنامه آن را بشناسد و بخواند.",
+                text = "اسم را بنویسید و ۱ تا ۵ عکس بگیرید. برنامه با چرخش، تاری، نور، برش و تیزسازی آموزش می‌دهد و بعد برای تست و تنظیم دقیق با شما همراه می‌شود.",
                 color = TextSecondary,
-                fontSize = 13.5.sp,
-                lineHeight = 20.sp
+                fontSize = 12.5.sp,
+                lineHeight = 19.sp
             )
 
             OutlinedTextField(
@@ -203,16 +195,16 @@ fun CustomObjectsSection(
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(58.dp)
+                        .height(56.dp)
                         .semantics {
                             role = Role.Button
                             contentDescription = "گرفتن عکس با دوربین و یاد دادن شیء"
                         }
                         .testTag("btn_train_from_camera")
                 ) {
-                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(24.dp))
+                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(22.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("با دوربین", fontSize = 15.sp, fontWeight = FontWeight.Black)
+                    Text("با دوربین", fontSize = 14.5.sp, fontWeight = FontWeight.Black)
                 }
 
                 OutlinedButton(
@@ -228,7 +220,7 @@ fun CustomObjectsSection(
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(58.dp)
+                        .height(56.dp)
                         .semantics {
                             role = Role.Button
                             contentDescription = "انتخاب عکس از گالری گوشی برای یاد دادن شیء"
@@ -239,13 +231,13 @@ fun CustomObjectsSection(
                         Icons.Default.PhotoLibrary,
                         contentDescription = null,
                         tint = if (canTrain) RadarCyan else TextSecondary,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "از گالری",
                         color = if (canTrain) RadarCyan else TextSecondary,
-                        fontSize = 15.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.Black
                     )
                 }
@@ -275,7 +267,7 @@ fun CustomObjectsSection(
                             )
                         }
                         Text(
-                            text = trainingStatus ?: "در حال پردازش...",
+                            text = trainingStatus ?: "در حال پردازش ۱۸ افکت آموزشی...",
                             color = if (isTraining) AmberPrimary else SafeGreen,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold
@@ -293,9 +285,15 @@ fun CustomObjectsSection(
                 )
 
                 customObjects.forEach { entry ->
-                    CustomObjectRow(
+                    CustomObjectEditorCard(
                         entry = entry,
+                        hasCameraPermission = hasCameraPermission,
                         onToggle = { onToggleCustomObject(entry.id, !entry.enabled) },
+                        onRename = { newName -> onRenameCustomObject(entry.id, newName) },
+                        onSetThreshold = { thr -> onSetCustomObjectThreshold(entry.id, thr) },
+                        onDeletePhoto = { photoId -> onDeleteCustomObjectPhoto(entry.id, photoId) },
+                        onResetCalibration = { onResetCustomObjectCalibration(entry.id) },
+                        onOpenCalibrationTest = { onOpenCalibrationTest(entry.id) },
                         onAddMoreFromCamera = {
                             onCaptureFromCamera(entry.labelFa, entry.id)
                         },
@@ -306,167 +304,15 @@ fun CustomObjectsSection(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
                         },
-                        onDelete = { onDeleteCustomObject(entry.id) },
-                        hasCameraPermission = hasCameraPermission
+                        onDelete = { onDeleteCustomObject(entry.id) }
                     )
                 }
             } else {
                 Text(
-                    text = "هنوز شیء شخصی اضافه نکرده‌اید. نام آن را بنویسید و با دوربین یا گالری ۱ تا ۲ عکس بگیرید.",
+                    text = "هنوز شیء شخصی اضافه نکرده‌اید. نام آن را بنویسید و با دوربین یا گالری ۱ تا ۵ عکس بگیرید.",
                     color = WarningOrange.copy(alpha = 0.85f),
-                    fontSize = 11.sp
+                    fontSize = 11.5.sp
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CustomObjectRow(
-    entry: CustomObjectSummary,
-    hasCameraPermission: Boolean,
-    onToggle: () -> Unit,
-    onAddMoreFromCamera: () -> Unit,
-    onAddMoreFromGallery: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val thumbBitmap = remember(entry.thumbnailPath) {
-        entry.thumbnailPath?.let { path ->
-            try {
-                BitmapFactory.decodeFile(path)?.asImageBitmap()
-            } catch (_: Exception) {
-                null
-            }
-        }
-    }
-
-    Surface(
-        color = SurfaceDark,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, if (entry.enabled) SafeGreen.copy(alpha = 0.65f) else SurfaceBorder),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("custom_obj_row_${entry.id}")
-    ) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggle)
-                    .semantics(mergeDescendants = true) {
-                        role = Role.Switch
-                        stateDescription = if (entry.enabled) "فعال" else "غیرفعال"
-                        contentDescription = "شیء شخصی ${entry.labelFa}، ${entry.sourcePhotoCount} عکس و ${entry.augmentedSampleCount} نمونه آموزشی، وضعیت: ${if (entry.enabled) "فعال" else "غیرفعال"}"
-                    },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    if (thumbBitmap != null) {
-                        Image(
-                            bitmap = thumbBitmap,
-                            contentDescription = "عکس ${entry.labelFa}",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(60.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                        )
-                    } else {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(60.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(SurfaceElevated)
-                        ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = RadarCyan, modifier = Modifier.size(28.dp))
-                        }
-                    }
-
-                    Column {
-                        Text(
-                            text = entry.labelFa,
-                            color = TextPrimary,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                        Text(
-                            text = "${entry.sourcePhotoCount} عکس • ${entry.augmentedSampleCount} نمونه",
-                            color = if (entry.enabled) SafeGreen else TextSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                Switch(
-                    checked = entry.enabled,
-                    onCheckedChange = null,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.Black,
-                        checkedTrackColor = SafeGreen
-                    ),
-                    modifier = Modifier.clearAndSetSemantics {}
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = onAddMoreFromCamera,
-                    enabled = hasCameraPermission,
-                    border = BorderStroke(1.dp, AmberPrimary.copy(alpha = 0.7f)),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .semantics {
-                            contentDescription = "افزودن عکس جدید با دوربین برای بهبود تشخیص ${entry.labelFa}"
-                        }
-                ) {
-                    Icon(Icons.Default.AddAPhoto, contentDescription = null, tint = AmberPrimary, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("عکس جدید", color = AmberPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-
-                OutlinedButton(
-                    onClick = onAddMoreFromGallery,
-                    border = BorderStroke(1.dp, RadarCyan.copy(alpha = 0.7f)),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .semantics {
-                            contentDescription = "افزودن عکس از گالری برای ${entry.labelFa}"
-                        }
-                ) {
-                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = RadarCyan, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("از گالری", color = RadarCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("btn_delete_custom_${entry.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = "حذف ${entry.labelFa} از دیتابیس",
-                        tint = DangerRed
-                    )
-                }
             }
         }
     }

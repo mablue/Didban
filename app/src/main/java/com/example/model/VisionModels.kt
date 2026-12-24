@@ -56,6 +56,30 @@ enum class ObjectCategory(
     )
 }
 
+data class CustomObjectPhoto(
+    val id: String,
+    val path: String,
+    val sampleCount: Int
+)
+
+enum class CalibrationFeedback {
+    CONFIRMED_GOOD,
+    FALSE_POSITIVE,
+    MISSED_DETECTION
+}
+
+data class CalibrationProbeResult(
+    val objectId: String,
+    val objectLabelFa: String,
+    val rawSimilarity: Float,
+    val positiveScore: Float,
+    val negativePenalty: Float,
+    val threshold: Float,
+    val matched: Boolean,
+    val explanationFa: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
 data class CustomObjectSummary(
     val id: String,
     val labelFa: String,
@@ -63,7 +87,14 @@ data class CustomObjectSummary(
     val sourcePhotoCount: Int,
     val augmentedSampleCount: Int,
     val thumbnailPath: String?,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    val matchThreshold: Float = 0.78f,
+    val negativeSampleCount: Int = 0,
+    val positiveHits: Int = 0,
+    val falsePositives: Int = 0,
+    val missedCount: Int = 0,
+    val photos: List<CustomObjectPhoto> = emptyList(),
+    val autoHintFa: String? = null
 )
 
 data class RecognizedItem(

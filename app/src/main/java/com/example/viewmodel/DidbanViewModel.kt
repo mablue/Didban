@@ -19,6 +19,8 @@ import com.example.service.EmergencyActionManager
 import com.example.service.PersianLabelDictionary
 import com.example.service.PersianSpeechManager
 import android.graphics.Bitmap
+import com.example.model.CalibrationFeedback
+import com.example.model.CalibrationProbeResult
 import com.example.model.CustomObjectSummary
 import com.example.service.CustomObjectDatabase
 import com.example.service.PhotoStorageManager
@@ -56,6 +58,21 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _isTrainingCustomObject = MutableStateFlow(false)
     val isTrainingCustomObject: StateFlow<Boolean> = _isTrainingCustomObject.asStateFlow()
+
+    private val _calibrationObjectId = MutableStateFlow<String?>(null)
+    val calibrationObjectId: StateFlow<String?> = _calibrationObjectId.asStateFlow()
+
+    private val _lastCalibrationResult = MutableStateFlow<CalibrationProbeResult?>(null)
+    val lastCalibrationResult: StateFlow<CalibrationProbeResult?> = _lastCalibrationResult.asStateFlow()
+
+    private val _isCalibrationBusy = MutableStateFlow(false)
+    val isCalibrationBusy: StateFlow<Boolean> = _isCalibrationBusy.asStateFlow()
+
+    private val _hasCapturedTestFrame = MutableStateFlow(false)
+    val hasCapturedTestFrame: StateFlow<Boolean> = _hasCapturedTestFrame.asStateFlow()
+
+    private val calibrationLock = Any()
+    private var lastCalibrationBitmap: Bitmap? = null
 
     private val _detectedItems = MutableStateFlow<List<RecognizedItem>>(emptyList())
     val detectedItems: StateFlow<List<RecognizedItem>> = _detectedItems.asStateFlow()
@@ -372,10 +389,12 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
                     prefsRepo.setEnabledCategories(preferences.value.enabledCategories + ObjectCategory.CUSTOM)
                 }
                 _customTrainingStatus.value =
-                    "«${summary.labelFa}» با ${summary.sourcePhotoCount} عکس و ${summary.augmentedSampleCount} نمونه آموزشی ذخیره شد (${augNames.size} افکت جدید)."
+                    "«${summary.labelFa}» با ${summary.sourcePhotoCount} عکس و ${summary.augmentedSampleCount} نمونه آموزشی ذخیره شد (${augNames.size} افکت جدید). حالا تست کنیم!"
+                _lastCalibrationResult.value = null
+                _calibrationObjectId.value = summary.id
                 if (preferences.value.speechEnabled) {
                     speechManager.speakText(
-                        text = "${summary.labelFa} به حافظه دیدبان اضافه شد",
+                        text = "${summary.labelFa} ذخیره شد. حالا جلوی دوربین بگیر تا تست کنیم",
                         allowEnglishFallback = preferences.value.allowEnglishFallback,
                         forceRepeat = true
                     )
@@ -387,17 +406,207 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun setCustomObjectEnabled(id: String, enabled: Boolean) {
+    fun setCustomObjectEnabled(id: String, enabled: Boolean, announce: Boolean = false) {
+        val targetLabel = customObjects.value.firstOrNull { it.id == id }?.labelFa
         viewModelScope.launch(Dispatchers.IO) {
             customObjectDatabase.setEnabled(id, enabled)
+            if (enabled && ObjectCategory.CUSTOM !in preferences.value.enabledCategories) {
+                prefsRepo.setEnabledCategories(preferences.value.enabledCategories + ObjectCategory.CUSTOM)
+            }
+        }
+        if (announce && !targetLabel.isNullOrBlank() && preferences.value.speechEnabled) {
+            val prefs = preferences.value
+            val msg = if (enabled) "$targetLabel روشن شد" else "$targetLabel خاموش شد"
+            val useFinglish = ttsStatus.value == TtsStatus.PERSIAN_MISSING_DATA && prefs.allowEnglishFallback
+            val payload = if (useFinglish) PersianLabelDictionary.persianToFinglish(msg) else msg
+            speechManager.speakText(
+                text = payload,
+                allowEnglishFallback = prefs.allowEnglishFallback,
+                forceRepeat = true
+            )
+        }
+    }
+
+    fun renameCustomObject(id: String, newLabelFa: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = customObjectDatabase.renameObject(id, newLabelFa)
+            if (ok) {
+                _customTrainingStatus.value = "نام شیء به «${newLabelFa.trim()}» تغییر کرد"
+            }
+        }
+    }
+
+    fun setCustomObjectThreshold(id: String, threshold: Float) {
+        viewModelScope.launch(Dispatchers.IO) {
+            customObjectDatabase.setObjectThreshold(id, threshold)
+        }
+    }
+
+    fun deleteCustomObjectPhoto(objectId: String, photoId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = customObjectDatabase.deletePhotoFromObject(objectId, photoId)
+            _customTrainingStatus.value = if (ok) {
+                "عکس انتخاب‌شده حذف شد و نمونه‌های آموزشی به‌روزرسانی شدند"
+            } else {
+                "حداقل ۱ عکس باید باقی بماند. برای حذف کامل شیء از دکمه سطل زباله استفاده کنید."
+            }
+        }
+    }
+
+    fun resetCustomObjectCalibration(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            customObjectDatabase.resetObjectCalibration(id)
+            _lastCalibrationResult.value = null
+            _customTrainingStatus.value = "تنظیمات و حافظه اشتباهات به حالت پیش‌فرض برگشت"
         }
     }
 
     fun deleteCustomObject(id: String) {
+        if (_calibrationObjectId.value == id) {
+            dismissCalibration()
+        }
         viewModelScope.launch(Dispatchers.IO) {
             customObjectDatabase.deleteObject(id)
         }
         _customTrainingStatus.value = "شیء انتخاب‌شده از دیتابیس حذف شد"
+    }
+
+    fun openCalibrationFor(objectId: String) {
+        replaceLastCalibrationBitmap(null)
+        _lastCalibrationResult.value = null
+        _calibrationObjectId.value = objectId
+    }
+
+    fun dismissCalibration() {
+        replaceLastCalibrationBitmap(null)
+        _lastCalibrationResult.value = null
+        _calibrationObjectId.value = null
+    }
+
+    fun evaluateCustomObjectFrame(objectId: String, frameBitmap: Bitmap) {
+        _isCalibrationBusy.value = true
+        val copy = try {
+            frameBitmap.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (_: Exception) {
+            null
+        }
+        replaceLastCalibrationBitmap(copy)
+        try {
+            frameBitmap.recycle()
+        } catch (_: Exception) {
+        }
+
+        viewModelScope.launch(Dispatchers.Default) {
+            val safeCopy = synchronized(calibrationLock) {
+                lastCalibrationBitmap?.let { bmp ->
+                    if (!bmp.isRecycled) bmp.copy(Bitmap.Config.ARGB_8888, false) else null
+                }
+            }
+            val result = try {
+                safeCopy?.let { customObjectDatabase.evaluateLiveFrame(objectId, it) }
+            } finally {
+                try {
+                    safeCopy?.recycle()
+                } catch (_: Exception) {
+                }
+            }
+            _lastCalibrationResult.value = result
+            _isCalibrationBusy.value = false
+            if (result != null && preferences.value.speechEnabled) {
+                val msg = if (result.matched) {
+                    "${result.objectLabelFa} تشخیص داده شد"
+                } else {
+                    "${result.objectLabelFa} تشخیص داده نشد"
+                }
+                speechManager.speakText(
+                    text = msg,
+                    allowEnglishFallback = preferences.value.allowEnglishFallback,
+                    forceRepeat = true
+                )
+            }
+        }
+    }
+
+    fun captureAndRejectFalsePositiveFrame(objectId: String, frameBitmap: Bitmap) {
+        _isCalibrationBusy.value = true
+        val copy = try {
+            frameBitmap.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (_: Exception) {
+            null
+        }
+        replaceLastCalibrationBitmap(copy)
+        try {
+            frameBitmap.recycle()
+        } catch (_: Exception) {
+        }
+        submitCalibrationFeedback(objectId, CalibrationFeedback.FALSE_POSITIVE)
+    }
+
+    fun submitCalibrationFeedback(
+        objectId: String,
+        feedback: CalibrationFeedback
+    ) {
+        _isCalibrationBusy.value = true
+        viewModelScope.launch(Dispatchers.Default) {
+            val safeCopy = synchronized(calibrationLock) {
+                lastCalibrationBitmap?.let { bmp ->
+                    if (!bmp.isRecycled) bmp.copy(Bitmap.Config.ARGB_8888, false) else null
+                }
+            }
+            val result = try {
+                customObjectDatabase.applyCalibrationFeedback(
+                    objectId = objectId,
+                    feedback = feedback,
+                    frameBitmap = safeCopy
+                )
+            } finally {
+                try {
+                    safeCopy?.recycle()
+                } catch (_: Exception) {
+                }
+            }
+            if (result != null) {
+                _lastCalibrationResult.value = result
+                _customTrainingStatus.value = result.explanationFa
+                if (preferences.value.speechEnabled) {
+                    val speakMsg = when (feedback) {
+                        CalibrationFeedback.CONFIRMED_GOOD -> "عالی، تایید شد"
+                        CalibrationFeedback.FALSE_POSITIVE -> "اشتباه ثبت شد و حساسیت دقیق‌تر شد"
+                        CalibrationFeedback.MISSED_DETECTION -> "حساسیت راحت‌تر شد"
+                    }
+                    speechManager.speakText(
+                        text = speakMsg,
+                        allowEnglishFallback = preferences.value.allowEnglishFallback,
+                        forceRepeat = true
+                    )
+                }
+            }
+            _isCalibrationBusy.value = false
+        }
+    }
+
+    fun trainFromLastTestFrame(objectId: String, labelFa: String) {
+        val safeCopy = synchronized(calibrationLock) {
+            lastCalibrationBitmap?.let { bmp ->
+                if (!bmp.isRecycled) bmp.copy(Bitmap.Config.ARGB_8888, false) else null
+            }
+        } ?: return
+        trainCustomObjectFromBitmap(labelFa = labelFa, bitmap = safeCopy, targetId = objectId)
+    }
+
+    private fun replaceLastCalibrationBitmap(newBitmap: Bitmap?) {
+        val old = synchronized(calibrationLock) {
+            val prev = lastCalibrationBitmap
+            lastCalibrationBitmap = newBitmap
+            _hasCapturedTestFrame.value = newBitmap != null
+            prev
+        }
+        if (old != null && old !== newBitmap) {
+            try {
+                old.recycle()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun clearCustomTrainingStatus() {
@@ -727,6 +936,7 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        replaceLastCalibrationBitmap(null)
         emergencyManager.stopAlarm()
         emergencyManager.stopCallSequence()
         speechManager.shutdown()
