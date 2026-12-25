@@ -2,6 +2,11 @@ package com.example.service
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import com.example.model.CalibrationFeedback
 import com.example.model.CalibrationProbeResult
 import com.example.model.CustomObjectPhoto
@@ -14,21 +19,32 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
  * Persistent on-device prototype database for user-trained custom objects.
- * Supports:
- *  - Per-photo prototype storage (add/view/delete individual training photos)
- *  - Per-object sensitivity threshold (0.55..0.95)
- *  - Negative ("NOT this object") prototype bank to suppress false positives
- *  - Live frame evaluation & interactive calibration auto-tuning
- *  - Anti-spam hint tracking when an object triggers continuously
+ * Uses MobileNetV3-Small semantic embeddings (1024-dim) with YOLOv8n bounding-box crops
+ * whenever the on-device ONNX runtime is available, and falls back gracefully to
+ * [CustomObjectFeatureExtractor] (180-dim pixel descriptors) in JVM/Robolectric tests.
+ *
+ * Automatically migrates legacy `pixel_180` objects to `mnv3_1024` from their saved
+ * JPEG thumbnails on disk the first time the neural engine loads.
  */
 class CustomObjectDatabase(context: Context) {
 
     private val storageDir = File(context.applicationContext.filesDir, DIR_NAME)
     private val registryFile = File(storageDir, REGISTRY_FILE_NAME)
+    private val neuralEmbedder: MobileNetV3Embedder? = MobileNetV3Embedder.tryLoad(context.applicationContext)
+
+    val isNeuralEngineActive: Boolean
+        get() = neuralEmbedder != null
+
+    fun activeEngineId(): String = if (neuralEmbedder != null) {
+        MobileNetV3Embedder.ENGINE_ID
+    } else {
+        ENGINE_PIXEL_180
+    }
 
     private data class PhotoEntry(
         val id: String,
@@ -40,6 +56,7 @@ class CustomObjectDatabase(context: Context) {
         val id: String,
         val labelFa: String,
         val enabled: Boolean,
+        val engineType: String,
         val photoEntries: List<PhotoEntry>,
         val negativePrototypes: List<FloatArray>,
         val matchThreshold: Float,
@@ -68,6 +85,8 @@ class CustomObjectDatabase(context: Context) {
     @Synchronized
     fun reloadFromDisk() {
         val loaded = mutableListOf<StoredRecord>()
+        var migratedAny = false
+
         if (registryFile.exists()) {
             try {
                 val arr = JSONArray(registryFile.readText(Charsets.UTF_8))
@@ -77,16 +96,16 @@ class CustomObjectDatabase(context: Context) {
                     val labelFa = obj.optString("labelFa").takeIf { it.isNotBlank() } ?: continue
                     val enabled = obj.optBoolean("enabled", true)
                     val createdAt = obj.optLong("createdAtMs", System.currentTimeMillis())
-                    val threshold = obj.optDouble(
-                        "matchThreshold",
-                        DEFAULT_MATCH_THRESHOLD.toDouble()
-                    ).toFloat().coerceIn(
-                        CustomObjectFeatureExtractor.MIN_MATCH_THRESHOLD,
-                        CustomObjectFeatureExtractor.MAX_MATCH_THRESHOLD
-                    )
+                    val storedEngineRaw = obj.optString("engineType", ENGINE_PIXEL_180)
                     val positiveHits = obj.optInt("positiveHits", 0).coerceAtLeast(0)
                     val falsePositives = obj.optInt("falsePositives", 0).coerceAtLeast(0)
                     val missedCount = obj.optInt("missedCount", 0).coerceAtLeast(0)
+
+                    val expectedDim = if (storedEngineRaw == MobileNetV3Embedder.ENGINE_ID) {
+                        MobileNetV3Embedder.EMBEDDING_DIM
+                    } else {
+                        CustomObjectFeatureExtractor.FEATURE_DIM
+                    }
 
                     val photoEntries = mutableListOf<PhotoEntry>()
                     val photosArr = obj.optJSONArray("photoEntries")
@@ -95,21 +114,20 @@ class CustomObjectDatabase(context: Context) {
                             val pObj = photosArr.optJSONObject(p) ?: continue
                             val pId = pObj.optString("id").takeIf { it.isNotBlank() } ?: continue
                             val pPath = pObj.optString("path").orEmpty()
-                            val protos = parseVectorArray(pObj.optJSONArray("prototypes"))
-                            if (protos.isNotEmpty()) {
+                            val protos = parseVectorArray(pObj.optJSONArray("prototypes"), expectedDim)
+                            if (protos.isNotEmpty() || (pPath.isNotBlank() && File(pPath).exists())) {
                                 photoEntries.add(PhotoEntry(id = pId, path = pPath, prototypes = protos))
                             }
                         }
                     } else {
-                        // Backward-compatible migration from legacy flat prototypes array
                         val legacyThumb = obj.optString("thumbnailPath").takeIf {
                             it.isNotBlank() && File(it).exists()
                         }.orEmpty()
-                        val legacyProtos = parseVectorArray(obj.optJSONArray("prototypes"))
+                        val legacyProtos = parseVectorArray(obj.optJSONArray("prototypes"), CustomObjectFeatureExtractor.FEATURE_DIM)
                         if (legacyProtos.isNotEmpty()) {
                             photoEntries.add(
                                 PhotoEntry(
-                                    id = "legacy_${id}",
+                                    id = "legacy_$id",
                                     path = legacyThumb,
                                     prototypes = legacyProtos
                                 )
@@ -117,16 +135,47 @@ class CustomObjectDatabase(context: Context) {
                         }
                     }
 
-                    val negativeProtos = parseVectorArray(obj.optJSONArray("negativePrototypes"))
+                    val negativeProtos = parseVectorArray(obj.optJSONArray("negativePrototypes"), expectedDim)
                         .takeLast(MAX_NEGATIVE_PROTOTYPES)
 
-                    if (photoEntries.isNotEmpty()) {
-                        loaded.add(
+                    val bounds = thresholdBoundsFor(storedEngineRaw)
+                    val threshold = obj.optDouble(
+                        "matchThreshold",
+                        defaultThresholdFor(storedEngineRaw).toDouble()
+                    ).toFloat().coerceIn(bounds.start, bounds.endInclusive)
+
+                    val finalRecord = if (
+                        neuralEmbedder != null &&
+                        storedEngineRaw != MobileNetV3Embedder.ENGINE_ID &&
+                        photoEntries.isNotEmpty()
+                    ) {
+                        val reembedded = reembedPhotosWithNeural(photoEntries)
+                        if (reembedded.isNotEmpty()) {
+                            migratedAny = true
+                            val neuralProtos = reembedded.flatMap { it.prototypes }
                             StoredRecord(
                                 id = id,
                                 labelFa = labelFa,
                                 enabled = enabled,
-                                photoEntries = photoEntries.takeLast(MAX_PHOTOS_PER_OBJECT),
+                                engineType = MobileNetV3Embedder.ENGINE_ID,
+                                photoEntries = reembedded.takeLast(MAX_PHOTOS_PER_OBJECT),
+                                negativePrototypes = emptyList(),
+                                matchThreshold = MobileNetV3Embedder.DEFAULT_NEURAL_THRESHOLD,
+                                positiveHits = 0,
+                                falsePositives = 0,
+                                missedCount = 0,
+                                createdAtMs = createdAt,
+                                allPositivePrototypes = neuralProtos,
+                                positiveCentroid = CustomObjectFeatureExtractor.computeCentroid(neuralProtos)
+                            )
+                        } else {
+                            val usablePhotos = photoEntries.filter { it.prototypes.isNotEmpty() }
+                            if (usablePhotos.isEmpty()) null else StoredRecord(
+                                id = id,
+                                labelFa = labelFa,
+                                enabled = enabled,
+                                engineType = storedEngineRaw,
+                                photoEntries = usablePhotos.takeLast(MAX_PHOTOS_PER_OBJECT),
                                 negativePrototypes = negativeProtos,
                                 matchThreshold = threshold,
                                 positiveHits = positiveHits,
@@ -134,19 +183,66 @@ class CustomObjectDatabase(context: Context) {
                                 missedCount = missedCount,
                                 createdAtMs = createdAt
                             )
+                        }
+                    } else {
+                        val usablePhotos = photoEntries.filter { it.prototypes.isNotEmpty() }
+                        if (usablePhotos.isEmpty()) null else StoredRecord(
+                            id = id,
+                            labelFa = labelFa,
+                            enabled = enabled,
+                            engineType = storedEngineRaw,
+                            photoEntries = usablePhotos.takeLast(MAX_PHOTOS_PER_OBJECT),
+                            negativePrototypes = negativeProtos,
+                            matchThreshold = threshold,
+                            positiveHits = positiveHits,
+                            falsePositives = falsePositives,
+                            missedCount = missedCount,
+                            createdAtMs = createdAt
                         )
+                    }
+
+                    if (finalRecord != null) {
+                        loaded.add(finalRecord)
                     }
                 }
             } catch (_: Exception) {
             }
         }
         records = loaded
+        if (migratedAny) {
+            persistToDisk()
+        }
         publishSummaries()
     }
 
+    private fun reembedPhotosWithNeural(photoEntries: List<PhotoEntry>): List<PhotoEntry> {
+        val embedder = neuralEmbedder ?: return emptyList()
+        val migrated = mutableListOf<PhotoEntry>()
+        for (entry in photoEntries.takeLast(MAX_PHOTOS_PER_OBJECT)) {
+            if (entry.path.isBlank() || !File(entry.path).exists()) continue
+            val bmp = try {
+                BitmapFactory.decodeFile(entry.path)
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            try {
+                val (_, protos) = embedder.extractTrainingEmbeddings(bmp)
+                if (protos.isNotEmpty()) {
+                    migrated.add(PhotoEntry(id = entry.id, path = entry.path, prototypes = protos))
+                }
+            } finally {
+                try {
+                    bmp.recycle()
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return migrated
+    }
+
     /**
-     * Generates 18 augmented samples from [photo] and creates a new custom category or
-     * appends a new photo entry to an existing category.
+     * Extracts semantic embeddings (MobileNetV3-Small on device) or 18 pixel augmentations
+     * (JVM fallback) from [photo] and creates a new custom object or appends a photo to an existing one.
      */
     @Synchronized
     fun trainFromPhoto(
@@ -157,7 +253,27 @@ class CustomObjectDatabase(context: Context) {
         val cleanName = labelFa.trim().take(36)
         if (cleanName.isBlank()) return null
 
-        val augResult = CustomObjectFeatureExtractor.extractTrainingAugmentations(photo)
+        val embedder = neuralEmbedder
+        val augNames: List<String>
+        val newProtos: List<FloatArray>
+        val thumbnailBitmap: Bitmap
+        val usedEngine: String
+
+        if (embedder != null) {
+            val (names, vecs) = embedder.extractTrainingEmbeddings(photo)
+            if (vecs.isEmpty()) return null
+            augNames = names
+            newProtos = vecs
+            thumbnailBitmap = createSquareThumbnail(photo, THUMB_SIZE)
+            usedEngine = MobileNetV3Embedder.ENGINE_ID
+        } else {
+            val augResult = CustomObjectFeatureExtractor.extractTrainingAugmentations(photo)
+            augNames = augResult.augmentationNames
+            newProtos = augResult.prototypes
+            thumbnailBitmap = augResult.thumbnailBitmap
+            usedEngine = ENGINE_PIXEL_180
+        }
+
         val now = System.currentTimeMillis()
         val existingIdx = when {
             targetId != null -> records.indexOfFirst { it.id == targetId }
@@ -170,13 +286,15 @@ class CustomObjectDatabase(context: Context) {
         if (existingIdx >= 0) {
             val prev = updatedList[existingIdx]
             val photoId = "ph_${UUID.randomUUID().toString().take(8)}"
-            val photoPath = saveThumbnail("${prev.id}_$photoId", augResult.thumbnailBitmap).orEmpty()
-            val newEntry = PhotoEntry(
-                id = photoId,
-                path = photoPath,
-                prototypes = augResult.prototypes
-            )
-            val merged = (prev.photoEntries + newEntry)
+            val photoPath = saveThumbnail("${prev.id}_$photoId", thumbnailBitmap).orEmpty()
+            val newEntry = PhotoEntry(id = photoId, path = photoPath, prototypes = newProtos)
+
+            val compatiblePrevPhotos = when {
+                prev.engineType == usedEngine -> prev.photoEntries
+                usedEngine == MobileNetV3Embedder.ENGINE_ID -> reembedPhotosWithNeural(prev.photoEntries)
+                else -> emptyList()
+            }
+            val merged = compatiblePrevPhotos + newEntry
             val trimmed = if (merged.size > MAX_PHOTOS_PER_OBJECT) {
                 val dropped = merged.dropLast(MAX_PHOTOS_PER_OBJECT)
                 dropped.forEach { deleteFileQuietly(it.path) }
@@ -184,49 +302,59 @@ class CustomObjectDatabase(context: Context) {
             } else {
                 merged
             }
+
+            val allProtos = trimmed.flatMap { it.prototypes }
+            val keepCalibration = prev.engineType == usedEngine
+            val bounds = thresholdBoundsFor(usedEngine)
             savedRecord = prev.copy(
                 labelFa = cleanName,
                 enabled = true,
+                engineType = usedEngine,
                 photoEntries = trimmed,
-                allPositivePrototypes = trimmed.flatMap { it.prototypes },
-                positiveCentroid = CustomObjectFeatureExtractor.computeCentroid(trimmed.flatMap { it.prototypes }),
+                negativePrototypes = if (keepCalibration) prev.negativePrototypes else emptyList(),
+                matchThreshold = if (keepCalibration) {
+                    prev.matchThreshold.coerceIn(bounds.start, bounds.endInclusive)
+                } else {
+                    defaultThresholdFor(usedEngine)
+                },
+                allPositivePrototypes = allProtos,
+                positiveCentroid = CustomObjectFeatureExtractor.computeCentroid(allProtos),
                 consecutiveMatchCount = 0
             )
             updatedList[existingIdx] = savedRecord
         } else {
             val newId = "obj_${UUID.randomUUID().toString().take(8)}"
             val photoId = "ph_${UUID.randomUUID().toString().take(8)}"
-            val photoPath = saveThumbnail("${newId}_$photoId", augResult.thumbnailBitmap).orEmpty()
-            val entry = PhotoEntry(
-                id = photoId,
-                path = photoPath,
-                prototypes = augResult.prototypes
-            )
-            val protos = entry.prototypes
+            val photoPath = saveThumbnail("${newId}_$photoId", thumbnailBitmap).orEmpty()
+            val entry = PhotoEntry(id = photoId, path = photoPath, prototypes = newProtos)
             savedRecord = StoredRecord(
                 id = newId,
                 labelFa = cleanName,
                 enabled = true,
+                engineType = usedEngine,
                 photoEntries = listOf(entry),
                 negativePrototypes = emptyList(),
-                matchThreshold = DEFAULT_MATCH_THRESHOLD,
+                matchThreshold = defaultThresholdFor(usedEngine),
                 positiveHits = 0,
                 falsePositives = 0,
                 missedCount = 0,
                 createdAtMs = now,
-                allPositivePrototypes = protos,
-                positiveCentroid = CustomObjectFeatureExtractor.computeCentroid(protos)
+                allPositivePrototypes = newProtos,
+                positiveCentroid = CustomObjectFeatureExtractor.computeCentroid(newProtos)
             )
             updatedList.add(0, savedRecord)
         }
 
-        augResult.thumbnailBitmap.recycle()
+        try {
+            thumbnailBitmap.recycle()
+        } catch (_: Exception) {
+        }
 
         records = updatedList
         persistToDisk()
         publishSummaries()
 
-        return savedRecord.toSummary() to augResult.augmentationNames
+        return savedRecord.toSummary() to augNames
     }
 
     @Synchronized
@@ -251,12 +379,10 @@ class CustomObjectDatabase(context: Context) {
 
     @Synchronized
     fun setObjectThreshold(id: String, threshold: Float) {
-        val clamped = threshold.coerceIn(
-            CustomObjectFeatureExtractor.MIN_MATCH_THRESHOLD,
-            CustomObjectFeatureExtractor.MAX_MATCH_THRESHOLD
-        )
         records = records.map { rec ->
             if (rec.id == id) {
+                val bounds = thresholdBoundsFor(rec.engineType)
+                val clamped = threshold.coerceIn(bounds.start, bounds.endInclusive)
                 rec.copy(matchThreshold = clamped, consecutiveMatchCount = 0)
             } else {
                 rec
@@ -297,7 +423,7 @@ class CustomObjectDatabase(context: Context) {
         val rec = records[idx]
         val updated = rec.copy(
             negativePrototypes = emptyList(),
-            matchThreshold = DEFAULT_MATCH_THRESHOLD,
+            matchThreshold = defaultThresholdFor(rec.engineType),
             positiveHits = 0,
             falsePositives = 0,
             missedCount = 0,
@@ -343,10 +469,14 @@ class CustomObjectDatabase(context: Context) {
      * Evaluates a live camera frame against a single custom object without modifying state.
      * Used by the interactive post-training test wizard.
      */
-    fun evaluateLiveFrame(objectId: String, frameBitmap: Bitmap): CalibrationProbeResult? {
+    fun evaluateLiveFrame(
+        objectId: String,
+        frameBitmap: Bitmap,
+        candidateBoxes: List<RectF> = emptyList()
+    ): CalibrationProbeResult? {
         val rec = records.firstOrNull { it.id == objectId } ?: return null
-        val probe = CustomObjectFeatureExtractor.extractLiveFrameProbes(frameBitmap)
-        if (!probe.hasEnoughDetail) {
+        val probes = extractProbesForEngine(rec.engineType, frameBitmap, candidateBoxes)
+        if (probes.isEmpty()) {
             return CalibrationProbeResult(
                 objectId = rec.id,
                 objectLabelFa = rec.labelFa,
@@ -360,10 +490,11 @@ class CustomObjectDatabase(context: Context) {
         }
 
         val score = CustomObjectFeatureExtractor.scorePrototypesWithNegatives(
-            frameDescriptors = probe.descriptors,
+            frameDescriptors = probes,
             positivePrototypes = rec.allPositivePrototypes,
             negativePrototypes = rec.negativePrototypes,
-            cachedPositiveCentroid = rec.positiveCentroid
+            cachedPositiveCentroid = rec.positiveCentroid,
+            negTriggerThreshold = negTriggerThresholdFor(rec.engineType)
         )
         val matched = score.finalScore >= rec.matchThreshold
         val scorePct = (score.finalScore * 100f).roundToInt()
@@ -396,30 +527,39 @@ class CustomObjectDatabase(context: Context) {
     fun applyCalibrationFeedback(
         objectId: String,
         feedback: CalibrationFeedback,
-        frameBitmap: Bitmap? = null
+        frameBitmap: Bitmap? = null,
+        candidateBoxes: List<RectF> = emptyList()
     ): CalibrationProbeResult? {
         val idx = records.indexOfFirst { it.id == objectId }
         if (idx < 0) return null
         val rec = records[idx]
+        val bounds = thresholdBoundsFor(rec.engineType)
+        val negTrigger = negTriggerThresholdFor(rec.engineType)
+        val step = if (rec.engineType == MobileNetV3Embedder.ENGINE_ID) 0.04f else 0.05f
 
-        val scoreObj = frameBitmap?.let { bmp ->
-            val probe = CustomObjectFeatureExtractor.extractLiveFrameProbes(bmp)
-            if (probe.hasEnoughDetail) {
-                CustomObjectFeatureExtractor.scorePrototypesWithNegatives(
-                    frameDescriptors = probe.descriptors,
-                    positivePrototypes = rec.allPositivePrototypes,
-                    negativePrototypes = rec.negativePrototypes,
-                    cachedPositiveCentroid = rec.positiveCentroid
-                )
-            } else {
-                null
-            }
+        val probes = frameBitmap?.let { bmp ->
+            extractProbesForEngine(rec.engineType, bmp, candidateBoxes)
+        }.orEmpty()
+
+        val scoreObj = if (probes.isNotEmpty()) {
+            CustomObjectFeatureExtractor.scorePrototypesWithNegatives(
+                frameDescriptors = probes,
+                positivePrototypes = rec.allPositivePrototypes,
+                negativePrototypes = rec.negativePrototypes,
+                cachedPositiveCentroid = rec.positiveCentroid,
+                negTriggerThreshold = negTrigger
+            )
+        } else {
+            null
         }
 
         val suggestion = CustomObjectFeatureExtractor.suggestCalibrationUpdate(
             currentThreshold = rec.matchThreshold,
             measuredSimilarity = scoreObj?.finalScore,
-            feedback = feedback
+            feedback = feedback,
+            minThreshold = bounds.start,
+            maxThreshold = bounds.endInclusive,
+            step = step
         )
 
         var updatedNegs = rec.negativePrototypes
@@ -446,19 +586,17 @@ class CustomObjectDatabase(context: Context) {
         persistToDisk()
         publishSummaries()
 
-        // Re-score the same frame against the updated calibration so user immediately sees the improvement
-        val afterScore = frameBitmap?.let { bmp ->
-            val probe = CustomObjectFeatureExtractor.extractLiveFrameProbes(bmp)
-            if (probe.hasEnoughDetail) {
-                CustomObjectFeatureExtractor.scorePrototypesWithNegatives(
-                    frameDescriptors = probe.descriptors,
-                    positivePrototypes = updated.allPositivePrototypes,
-                    negativePrototypes = updated.negativePrototypes,
-                    cachedPositiveCentroid = updated.positiveCentroid
-                )
-            } else {
-                null
-            }
+        // Re-score the same cached probes against the updated calibration for instant feedback
+        val afterScore = if (probes.isNotEmpty()) {
+            CustomObjectFeatureExtractor.scorePrototypesWithNegatives(
+                frameDescriptors = probes,
+                positivePrototypes = updated.allPositivePrototypes,
+                negativePrototypes = updated.negativePrototypes,
+                cachedPositiveCentroid = updated.positiveCentroid,
+                negTriggerThreshold = negTrigger
+            )
+        } else {
+            null
         }
         val finalSim = afterScore?.finalScore ?: scoreObj?.finalScore ?: 0f
 
@@ -477,17 +615,32 @@ class CustomObjectDatabase(context: Context) {
     /**
      * Matches a live camera frame against all enabled custom objects using each object's own
      * sensitivity threshold and negative prototype rejection.
-     * Pass [minSimilarity] explicitly only to override per-object thresholds (e.g. unit tests).
+     * Caches neural and pixel probes once per frame across all enabled records.
      */
     fun matchFrame(
         frameBitmap: Bitmap,
-        minSimilarity: Float? = null
+        minSimilarity: Float? = null,
+        candidateBoxes: List<RectF> = emptyList()
     ): List<Pair<String, Float>> {
         val activeRecords = records.filter { it.enabled }
         if (activeRecords.isEmpty()) return emptyList()
 
-        val probeResult = CustomObjectFeatureExtractor.extractLiveFrameProbes(frameBitmap)
-        if (!probeResult.hasEnoughDetail) return emptyList()
+        val needNeural = activeRecords.any { it.engineType == MobileNetV3Embedder.ENGINE_ID } && neuralEmbedder != null
+        val needPixel = activeRecords.any { it.engineType != MobileNetV3Embedder.ENGINE_ID }
+
+        val neuralProbes = if (needNeural) {
+            neuralEmbedder?.extractLiveFrameProbes(frameBitmap, candidateBoxes).orEmpty()
+        } else {
+            emptyList()
+        }
+        val pixelProbes = if (needPixel) {
+            val res = CustomObjectFeatureExtractor.extractLiveFrameProbes(frameBitmap)
+            if (res.hasEnoughDetail) res.descriptors else emptyList()
+        } else {
+            emptyList()
+        }
+
+        if (neuralProbes.isEmpty() && pixelProbes.isEmpty()) return emptyList()
 
         val matches = mutableListOf<Pair<String, Float>>()
         var hintChanged = false
@@ -497,23 +650,36 @@ class CustomObjectDatabase(context: Context) {
             val rec = updatedRecords[i]
             if (!rec.enabled) continue
 
+            val isNeural = rec.engineType == MobileNetV3Embedder.ENGINE_ID
+            val probes = if (isNeural) neuralProbes else pixelProbes
+            if (probes.isEmpty()) continue
+
             val score = CustomObjectFeatureExtractor.scorePrototypesWithNegatives(
-                frameDescriptors = probeResult.descriptors,
+                frameDescriptors = probes,
                 positivePrototypes = rec.allPositivePrototypes,
                 negativePrototypes = rec.negativePrototypes,
-                cachedPositiveCentroid = rec.positiveCentroid
+                cachedPositiveCentroid = rec.positiveCentroid,
+                negTriggerThreshold = negTriggerThresholdFor(rec.engineType)
             )
             val effectiveThreshold = minSimilarity ?: rec.matchThreshold
             if (score.finalScore >= effectiveThreshold) {
-                val mapped = (0.58f + ((score.finalScore - effectiveThreshold) /
-                    (1f - effectiveThreshold).coerceAtLeast(0.05f)) * 0.40f)
-                    .coerceIn(0.55f, 0.99f)
+                val mapped = if (isNeural) {
+                    val span = 0.30f
+                    (0.62f + ((score.finalScore - effectiveThreshold) / span) * 0.36f)
+                        .coerceIn(0.62f, 0.98f)
+                } else {
+                    (0.58f + ((score.finalScore - effectiveThreshold) /
+                        (1f - effectiveThreshold).coerceAtLeast(0.05f)) * 0.40f)
+                        .coerceIn(0.55f, 0.99f)
+                }
                 matches.add("${CUSTOM_PREFIX}${rec.labelFa}" to mapped)
                 val nextConsec = rec.consecutiveMatchCount + 1
                 if (nextConsec == ANTI_SPAM_CONSECUTIVE_LIMIT) {
                     hintChanged = true
                 }
-                updatedRecords[i] = rec.copy(consecutiveMatchCount = nextConsec.coerceAtMost(ANTI_SPAM_CONSECUTIVE_LIMIT + 5))
+                updatedRecords[i] = rec.copy(
+                    consecutiveMatchCount = nextConsec.coerceAtMost(ANTI_SPAM_CONSECUTIVE_LIMIT + 5)
+                )
             } else if (rec.consecutiveMatchCount != 0) {
                 if (rec.consecutiveMatchCount >= ANTI_SPAM_CONSECUTIVE_LIMIT) {
                     hintChanged = true
@@ -529,12 +695,50 @@ class CustomObjectDatabase(context: Context) {
         return matches.sortedByDescending { it.second }
     }
 
-    private fun parseVectorArray(arr: JSONArray?): List<FloatArray> {
+    fun close() {
+        try {
+            neuralEmbedder?.close()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun extractProbesForEngine(
+        engineType: String,
+        frameBitmap: Bitmap,
+        candidateBoxes: List<RectF>
+    ): List<FloatArray> {
+        return if (engineType == MobileNetV3Embedder.ENGINE_ID) {
+            neuralEmbedder?.extractLiveFrameProbes(frameBitmap, candidateBoxes).orEmpty()
+        } else {
+            val probe = CustomObjectFeatureExtractor.extractLiveFrameProbes(frameBitmap)
+            if (probe.hasEnoughDetail) probe.descriptors else emptyList()
+        }
+    }
+
+    private fun createSquareThumbnail(source: Bitmap, targetSize: Int): Bitmap {
+        val w = source.width.coerceAtLeast(1)
+        val h = source.height.coerceAtLeast(1)
+        val side = min(w, h)
+        val left = (w - side) / 2
+        val top = (h - side) / 2
+        val out = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+        canvas.drawBitmap(
+            source,
+            Rect(left, top, left + side, top + side),
+            Rect(0, 0, targetSize, targetSize),
+            paint
+        )
+        return out
+    }
+
+    private fun parseVectorArray(arr: JSONArray?, expectedDim: Int): List<FloatArray> {
         if (arr == null) return emptyList()
         val list = mutableListOf<FloatArray>()
         for (p in 0 until arr.length()) {
             val vecArr = arr.optJSONArray(p) ?: continue
-            if (vecArr.length() != CustomObjectFeatureExtractor.FEATURE_DIM) continue
+            if (vecArr.length() != expectedDim) continue
             val vec = FloatArray(vecArr.length())
             for (k in 0 until vecArr.length()) {
                 vec[k] = vecArr.optDouble(k, 0.0).toFloat()
@@ -561,7 +765,7 @@ class CustomObjectDatabase(context: Context) {
             if (!storageDir.exists()) storageDir.mkdirs()
             val outFile = File(storageDir, "$name.jpg")
             FileOutputStream(outFile).use { stream ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 82, stream)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, stream)
             }
             outFile.absolutePath
         } catch (_: Exception) {
@@ -586,6 +790,7 @@ class CustomObjectDatabase(context: Context) {
                 obj.put("id", rec.id)
                 obj.put("labelFa", rec.labelFa)
                 obj.put("enabled", rec.enabled)
+                obj.put("engineType", rec.engineType)
                 obj.put("matchThreshold", rec.matchThreshold.toDouble())
                 obj.put("positiveHits", rec.positiveHits)
                 obj.put("falsePositives", rec.falsePositives)
@@ -647,17 +852,45 @@ class CustomObjectDatabase(context: Context) {
             falsePositives = falsePositives,
             missedCount = missedCount,
             photos = photos,
-            autoHintFa = hint
+            autoHintFa = hint,
+            engineType = engineType
         )
     }
 
     companion object {
         const val CUSTOM_PREFIX = "custom:"
+        const val ENGINE_PIXEL_180 = "pixel_180"
         const val DEFAULT_MATCH_THRESHOLD = CustomObjectFeatureExtractor.DEFAULT_MATCH_THRESHOLD
         private const val DIR_NAME = "custom_objects"
         private const val REGISTRY_FILE_NAME = "registry.json"
         private const val MAX_PHOTOS_PER_OBJECT = 5
         private const val MAX_NEGATIVE_PROTOTYPES = 18
         private const val ANTI_SPAM_CONSECUTIVE_LIMIT = 12
+        private const val THUMB_SIZE = 320
+
+        fun thresholdBoundsFor(engineType: String): ClosedFloatingPointRange<Float> =
+            if (engineType == MobileNetV3Embedder.ENGINE_ID) {
+                MobileNetV3Embedder.MIN_NEURAL_THRESHOLD..MobileNetV3Embedder.MAX_NEURAL_THRESHOLD
+            } else {
+                CustomObjectFeatureExtractor.MIN_MATCH_THRESHOLD..CustomObjectFeatureExtractor.MAX_MATCH_THRESHOLD
+            }
+
+        fun defaultThresholdFor(engineType: String): Float =
+            if (engineType == MobileNetV3Embedder.ENGINE_ID) {
+                MobileNetV3Embedder.DEFAULT_NEURAL_THRESHOLD
+            } else {
+                CustomObjectFeatureExtractor.DEFAULT_MATCH_THRESHOLD
+            }
+
+        fun negTriggerThresholdFor(engineType: String): Float =
+            if (engineType == MobileNetV3Embedder.ENGINE_ID) 0.42f else 0.56f
+
+        /** Returns (easy, balanced, strict) preset thresholds for the given engine. */
+        fun presetsFor(engineType: String): Triple<Float, Float, Float> =
+            if (engineType == MobileNetV3Embedder.ENGINE_ID) {
+                Triple(0.48f, 0.56f, 0.66f)
+            } else {
+                Triple(0.68f, 0.78f, 0.87f)
+            }
     }
 }

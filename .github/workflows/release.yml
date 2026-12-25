@@ -166,6 +166,31 @@ jobs:
           fi
           ls -lh app/src/main/assets/yolov8n.onnx
 
+      - name: Restore cached MobileNetV3-Small embedder ONNX model
+        id: cache-mnv3
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/mobilenetv3_embedder.onnx
+          key: mobilenetv3-small-feat-fp16-v1
+
+      - name: Ensure MobileNetV3-Small embedder ONNX model asset
+        if: steps.cache-mnv3.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets
+          if [ ! -s app/src/main/assets/mobilenetv3_embedder.onnx ]; then
+            echo "Downloading mobilenetv3_embedder.onnx..."
+            curl -fL --retry 3 \
+              "https://huggingface.co/t9749/mobilenetv3-small-features-onnx/resolve/main/mnv3s_feat_fp16.onnx" \
+              -o app/src/main/assets/mobilenetv3_embedder.onnx
+          fi
+          SIZE=$(wc -c < app/src/main/assets/mobilenetv3_embedder.onnx 2>/dev/null || echo 0)
+          if [ "$SIZE" -lt 1000000 ]; then
+            echo "::error::mobilenetv3_embedder.onnx is missing or too small ($SIZE bytes)!"
+            exit 1
+          fi
+          ls -lh app/src/main/assets/mobilenetv3_embedder.onnx
+
       - name: Ensure debug keystore exists for unit tests
         run: |
           set -euo pipefail

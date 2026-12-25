@@ -93,7 +93,7 @@ class EspeakNgTtsEngine(private val context: Context) {
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -107,6 +107,14 @@ class EspeakNgTtsEngine(private val context: Context) {
                 .setBufferSizeInBytes(minBuffer * 2)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
+
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                try {
+                    track.release()
+                } catch (_: Exception) {
+                }
+                return false
+            }
 
             speechSynthesis = synth
             audioTrack = track
@@ -132,10 +140,12 @@ class EspeakNgTtsEngine(private val context: Context) {
         if (text.isBlank()) return
         val mySeq = requestSeq.incrementAndGet()
 
-        // Interrupt any currently running synthesis immediately
-        try {
-            speechSynthesis?.stop()
-        } catch (_: Exception) {
+        // Interrupt any currently running synthesis immediately once initialized
+        if (isReady) {
+            try {
+                speechSynthesis?.stop()
+            } catch (_: Exception) {
+            }
         }
 
         synthExecutor.execute {

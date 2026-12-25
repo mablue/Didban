@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -40,9 +41,35 @@ class Yolov8OnnxDetector private constructor(
 
     private val inputShape = longArrayOf(1L, 3L, INPUT_SIZE.toLong(), INPUT_SIZE.toLong())
 
+    data class DetectedObjectBox(
+        val label: String,
+        val confidence: Float,
+        val normalizedRect: RectF
+    )
+
     @Synchronized
     fun detect(bitmap: Bitmap, minConfidence: Float = 0.28f): List<Pair<String, Float>> {
-        prepareLetterboxInput(bitmap)
+        return detectWithBoxes(bitmap, minConfidence).map { it.label to it.confidence }
+    }
+
+    /**
+     * Runs YOLOv8n inference and returns deduplicated labels plus normalized [0..1]
+     * bounding boxes mapped accurately back from the 640x640 letterbox frame.
+     */
+    @Synchronized
+    fun detectWithBoxes(
+        bitmap: Bitmap,
+        minConfidence: Float = 0.28f
+    ): List<DetectedObjectBox> {
+        val srcW = bitmap.width.coerceAtLeast(1)
+        val srcH = bitmap.height.coerceAtLeast(1)
+        val scale = min(INPUT_SIZE.toFloat() / srcW, INPUT_SIZE.toFloat() / srcH)
+        val newW = (srcW * scale).toInt().coerceIn(1, INPUT_SIZE)
+        val newH = (srcH * scale).toInt().coerceIn(1, INPUT_SIZE)
+        val padLeft = (INPUT_SIZE - newW) / 2f
+        val padTop = (INPUT_SIZE - newH) / 2f
+
+        prepareLetterboxInput(bitmap, newW, newH, padLeft.toInt(), padTop.toInt())
         OnnxTensor.createTensor(env, inputFloatBuffer, inputShape).use { tensor ->
             session.run(mapOf(inputName to tensor)).use { result ->
                 val outTensor = result[0] as? OnnxTensor ?: return emptyList()
@@ -50,20 +77,31 @@ class Yolov8OnnxDetector private constructor(
                 val fb = outTensor.floatBuffer
                 val raw = FloatArray(fb.remaining())
                 fb.get(raw)
-                return decodeYolov8Output(raw, shape, minConfidence)
+                val boxes = decodeYolov8Boxes(raw, shape, minConfidence)
+                return boxes.map { box ->
+                    val x1 = ((box.x1 - padLeft) / (scale * srcW)).coerceIn(0f, 1f)
+                    val y1 = ((box.y1 - padTop) / (scale * srcH)).coerceIn(0f, 1f)
+                    val x2 = ((box.x2 - padLeft) / (scale * srcW)).coerceIn(0f, 1f)
+                    val y2 = ((box.y2 - padTop) / (scale * srcH)).coerceIn(0f, 1f)
+                    DetectedObjectBox(
+                        label = COCO_LABELS[box.classIndex],
+                        confidence = box.confidence,
+                        normalizedRect = RectF(x1, y1, x2, y2)
+                    )
+                }.sortedByDescending { it.confidence }
             }
         }
     }
 
-    private fun prepareLetterboxInput(bitmap: Bitmap) {
+    private fun prepareLetterboxInput(
+        bitmap: Bitmap,
+        newW: Int,
+        newH: Int,
+        padLeft: Int,
+        padTop: Int
+    ) {
         val srcW = bitmap.width.coerceAtLeast(1)
         val srcH = bitmap.height.coerceAtLeast(1)
-        val scale = min(INPUT_SIZE.toFloat() / srcW, INPUT_SIZE.toFloat() / srcH)
-        val newW = (srcW * scale).toInt().coerceIn(1, INPUT_SIZE)
-        val newH = (srcH * scale).toInt().coerceIn(1, INPUT_SIZE)
-        val padLeft = (INPUT_SIZE - newW) / 2
-        val padTop = (INPUT_SIZE - newH) / 2
-
         letterboxCanvas.drawColor(LETTERBOX_BG)
         srcRect.set(0, 0, srcW, srcH)
         dstRect.set(padLeft, padTop, padLeft + newW, padTop + newH)
@@ -159,6 +197,26 @@ class Yolov8OnnxDetector private constructor(
             shape: LongArray,
             minConfidence: Float = 0.28f
         ): List<Pair<String, Float>> {
+            val kept = decodeYolov8Boxes(raw, shape, minConfidence)
+            if (kept.isEmpty()) return emptyList()
+            val bestByLabel = LinkedHashMap<String, Float>()
+            for (box in kept) {
+                val label = COCO_LABELS[box.classIndex]
+                val existing = bestByLabel[label]
+                if (existing == null || box.confidence > existing) {
+                    bestByLabel[label] = box.confidence
+                }
+            }
+            return bestByLabel.entries
+                .sortedByDescending { it.value }
+                .map { it.key to it.value }
+        }
+
+        internal fun decodeYolov8Boxes(
+            raw: FloatArray,
+            shape: LongArray,
+            minConfidence: Float = 0.28f
+        ): List<DetectionBox> {
             if (shape.size < 3) return emptyList()
             val dim1 = shape[1].toInt()
             val dim2 = shape[2].toInt()
@@ -244,7 +302,7 @@ class Yolov8OnnxDetector private constructor(
 
             if (candidates.isEmpty()) return emptyList()
 
-            // Class-wise Non-Maximum Suppression (NMS), returning highest confidence per label
+            // Class-wise Non-Maximum Suppression (NMS)
             candidates.sortByDescending { it.confidence }
             val kept = ArrayList<DetectionBox>(candidates.size)
             for (cand in candidates) {
@@ -259,18 +317,7 @@ class Yolov8OnnxDetector private constructor(
                     kept.add(cand)
                 }
             }
-
-            val bestByLabel = LinkedHashMap<String, Float>()
-            for (box in kept) {
-                val label = COCO_LABELS[box.classIndex]
-                val existing = bestByLabel[label]
-                if (existing == null || box.confidence > existing) {
-                    bestByLabel[label] = box.confidence
-                }
-            }
-            return bestByLabel.entries
-                .sortedByDescending { it.value }
-                .map { it.key to it.value }
+            return kept
         }
 
         private fun computeIou(a: DetectionBox, b: DetectionBox): Float {

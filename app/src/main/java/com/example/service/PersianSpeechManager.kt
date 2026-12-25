@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.view.accessibility.AccessibilityEvent
@@ -36,6 +37,9 @@ class PersianSpeechManager(private val context: Context) {
     private var isEspeakReady: Boolean = false
 
     @Volatile
+    private var isEspeakInitializing: Boolean = false
+
+    @Volatile
     private var systemTtsStatus: TtsStatus = TtsStatus.INITIALIZING
 
     private var speechRate: Float = 1.3f
@@ -43,30 +47,108 @@ class PersianSpeechManager(private val context: Context) {
     private var lastSpokenText: String = ""
     private var lastSpokenTimeMs: Long = 0L
 
+    @Volatile
+    private var pendingUtterance: Triple<String, Boolean, Long>? = null
+
     private val triedEngines = mutableSetOf<String>()
 
     private val persianIrLocale: Locale = Locale.Builder().setLanguage("fa").setRegion("IR").build()
     private val persianGenericLocale: Locale = Locale.Builder().setLanguage("fa").build()
 
-    init {
+    private val accessibilityStateListener = AccessibilityManager.AccessibilityStateChangeListener {
         updateTalkBackRoutingState()
+    }
+
+    private val touchExplorationListener = AccessibilityManager.TouchExplorationStateChangeListener {
+        updateTalkBackRoutingState()
+    }
+
+    init {
+        registerAccessibilityListeners()
+        updateTalkBackRoutingState()
+        ensureEspeakInitialized()
+    }
+
+    private fun registerAccessibilityListeners() {
+        val am = accessibilityManager ?: return
+        try {
+            am.addAccessibilityStateChangeListener(accessibilityStateListener)
+            am.addTouchExplorationStateChangeListener(touchExplorationListener)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterAccessibilityListeners() {
+        val am = accessibilityManager ?: return
+        try {
+            am.removeAccessibilityStateChangeListener(accessibilityStateListener)
+            am.removeTouchExplorationStateChangeListener(touchExplorationListener)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun ensureEspeakInitialized() {
+        if (isEspeakReady || isEspeakInitializing) return
+        isEspeakInitializing = true
         espeakEngine.initialize { ok ->
+            isEspeakInitializing = false
             isEspeakReady = ok
-            espeakEngine.setSpeechRateMultiplier(speechRate)
-            if (ok && usesEmbeddedOrTalkBackFallback()) {
-                _ttsStatus.value = TtsStatus.PERSIAN_READY
-            } else if (!ok) {
+            if (ok) {
+                espeakEngine.setSpeechRateMultiplier(speechRate)
+                if (usesEmbeddedOrTalkBackFallback()) {
+                    _ttsStatus.value = TtsStatus.PERSIAN_READY
+                    flushPendingUtterance()
+                }
+            } else if (!shouldRouteToTalkBack()) {
                 initializeSystemTts(enginePackage = null)
             }
         }
     }
 
+    private fun flushPendingUtterance() {
+        val pending = pendingUtterance ?: return
+        pendingUtterance = null
+        val (text, allowFallback, queuedAtMs) = pending
+        if ((System.currentTimeMillis() - queuedAtMs) <= PENDING_UTTERANCE_TTL_MS) {
+            speakText(text = text, allowEnglishFallback = allowFallback, forceRepeat = true)
+        }
+    }
+
+    /**
+     * Returns true ONLY when an actual screen reader (TalkBack, Samsung Voice Assistant,
+     * Jieshuo, BrailleBack, etc.) is currently enabled and running.
+     *
+     * Avoids false positives from non-TalkBack accessibility services (password managers,
+     * translators, antivirus, button mappers, Select-to-Speak) that declare FEEDBACK_ALL_MASK
+     * and therefore show up in getEnabledAccessibilityServiceList(FEEDBACK_SPOKEN).
+     */
     fun isTalkBackActive(): Boolean {
         val am = accessibilityManager ?: return false
         return try {
             if (!am.isEnabled) return false
-            if (am.isTouchExplorationEnabled) return true
-            am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_SPOKEN).isNotEmpty()
+
+            val spokenServices = am.getEnabledAccessibilityServiceList(
+                AccessibilityServiceInfo.FEEDBACK_SPOKEN
+            ).orEmpty()
+
+            val hasRealScreenReader = spokenServices.any { info ->
+                val pkg = info.resolveInfo?.serviceInfo?.packageName.orEmpty()
+                val cls = info.resolveInfo?.serviceInfo?.name.orEmpty()
+                val id = info.id.orEmpty()
+                isScreenReaderService(pkg, cls, id)
+            }
+            if (hasRealScreenReader) return true
+
+            // Only trust touch exploration when it is genuinely active AND no purely
+            // non-screen-reader spoken service is the only thing running.
+            if (am.isTouchExplorationEnabled) {
+                return spokenServices.none { info ->
+                    val pkg = info.resolveInfo?.serviceInfo?.packageName.orEmpty()
+                    val id = info.id.orEmpty()
+                    isKnownNonScreenReader(pkg, id)
+                }
+            }
+            false
         } catch (_: Exception) {
             false
         }
@@ -85,11 +167,19 @@ class PersianSpeechManager(private val context: Context) {
         val routingToTalkBack = shouldRouteToTalkBack()
         _isUsingTalkBack.value = routingToTalkBack
         if (routingToTalkBack) {
+            pendingUtterance = null
             espeakEngine.stop()
             systemTts?.stop()
             _ttsStatus.value = TtsStatus.PERSIAN_READY
-        } else if (usesEmbeddedOrTalkBackFallback() && isEspeakReady) {
-            _ttsStatus.value = TtsStatus.PERSIAN_READY
+        } else if (usesEmbeddedOrTalkBackFallback()) {
+            if (isEspeakReady) {
+                _ttsStatus.value = TtsStatus.PERSIAN_READY
+            } else {
+                ensureEspeakInitialized()
+                if (systemTts != null && systemTtsStatus != TtsStatus.INITIALIZING) {
+                    _ttsStatus.value = systemTtsStatus
+                }
+            }
         }
     }
 
@@ -113,15 +203,9 @@ class PersianSpeechManager(private val context: Context) {
                 _ttsStatus.value = TtsStatus.PERSIAN_READY
             } else {
                 _ttsStatus.value = TtsStatus.INITIALIZING
-                espeakEngine.initialize { ok ->
-                    isEspeakReady = ok
-                    if (usesEmbeddedOrTalkBackFallback()) {
-                        _ttsStatus.value = if (ok || shouldRouteToTalkBack()) {
-                            TtsStatus.PERSIAN_READY
-                        } else {
-                            systemTtsStatus
-                        }
-                    }
+                ensureEspeakInitialized()
+                if (systemTts != null && systemTtsStatus != TtsStatus.INITIALIZING) {
+                    _ttsStatus.value = systemTtsStatus
                 }
             }
         } else {
@@ -131,6 +215,9 @@ class PersianSpeechManager(private val context: Context) {
                 initializeSystemTts(enginePackage = null)
             } else {
                 _ttsStatus.value = systemTtsStatus
+                if (systemTtsStatus != TtsStatus.INITIALIZING) {
+                    flushPendingUtterance()
+                }
             }
         }
     }
@@ -141,9 +228,12 @@ class PersianSpeechManager(private val context: Context) {
             _ttsStatus.value = TtsStatus.PERSIAN_READY
             return
         }
-        if (usesEmbeddedOrTalkBackFallback() && isEspeakReady) {
-            _ttsStatus.value = TtsStatus.PERSIAN_READY
-            return
+        if (usesEmbeddedOrTalkBackFallback()) {
+            if (isEspeakReady) {
+                _ttsStatus.value = TtsStatus.PERSIAN_READY
+                return
+            }
+            ensureEspeakInitialized()
         }
         triedEngines.clear()
         systemTtsStatus = TtsStatus.INITIALIZING
@@ -187,6 +277,7 @@ class PersianSpeechManager(private val context: Context) {
             systemTtsStatus = TtsStatus.PERSIAN_READY
             if (!shouldRouteToTalkBack() && (enginePreference == TtsEnginePreference.ANDROID_SYSTEM || !isEspeakReady)) {
                 _ttsStatus.value = TtsStatus.PERSIAN_READY
+                flushPendingUtterance()
             }
             return
         }
@@ -199,6 +290,7 @@ class PersianSpeechManager(private val context: Context) {
             systemTtsStatus = TtsStatus.PERSIAN_MISSING_DATA
             if (!shouldRouteToTalkBack() && (enginePreference == TtsEnginePreference.ANDROID_SYSTEM || !isEspeakReady)) {
                 _ttsStatus.value = TtsStatus.PERSIAN_MISSING_DATA
+                flushPendingUtterance()
             }
         }
     }
@@ -250,9 +342,11 @@ class PersianSpeechManager(private val context: Context) {
     }
 
     private fun configureAudioAttributes(instance: TextToSpeech) {
+        // Use USAGE_MEDIA when Didban speaks directly (TalkBack OFF) so it routes to
+        // STREAM_MUSIC — matching hardware volume keys, Bluetooth headsets, and auto-volume.
         instance.setAudioAttributes(
             AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
         )
@@ -283,10 +377,11 @@ class PersianSpeechManager(private val context: Context) {
             return
         }
 
-        // Default when TalkBack is active: route strictly through TalkBack so blind users
+        // Default when TalkBack is genuinely active: route strictly through TalkBack so blind users
         // never hear two overlapping speech engines talking at the same time.
         if (shouldRouteToTalkBack()) {
             _isUsingTalkBack.value = true
+            pendingUtterance = null
             lastSpokenText = text
             lastSpokenTimeMs = now
             announceViaTalkBack(text)
@@ -299,16 +394,32 @@ class PersianSpeechManager(private val context: Context) {
         }
 
         // Primary app voice: Built-in eSpeak NG 1.52.0 with Persian voice data
-        if (usesEmbeddedOrTalkBackFallback() && isEspeakReady) {
-            lastSpokenText = text
-            lastSpokenTimeMs = now
-            espeakEngine.speak(text, languageCode = "fa")
-            return
+        if (usesEmbeddedOrTalkBackFallback()) {
+            if (isEspeakReady) {
+                lastSpokenText = text
+                lastSpokenTimeMs = now
+                espeakEngine.speak(text, languageCode = "fa")
+                return
+            } else {
+                // Save latest phrase so it speaks automatically the moment eSpeak finishes loading
+                pendingUtterance = Triple(text, allowEnglishFallback, now)
+                ensureEspeakInitialized()
+                if (systemTts == null || systemTtsStatus == TtsStatus.INITIALIZING) {
+                    return
+                }
+            }
         }
 
         // Secondary: Android system TTS (automatically speaks Finglish on Locale.US if Persian voice is absent)
-        val currentStatus = _ttsStatus.value
-        if (currentStatus == TtsStatus.INITIALIZING || currentStatus == TtsStatus.ERROR) return
+        val currentStatus = if (enginePreference == TtsEnginePreference.ANDROID_SYSTEM) {
+            _ttsStatus.value
+        } else {
+            systemTtsStatus
+        }
+        if (currentStatus == TtsStatus.INITIALIZING || currentStatus == TtsStatus.ERROR) {
+            pendingUtterance = Triple(text, allowEnglishFallback, now)
+            return
+        }
         if (currentStatus == TtsStatus.PERSIAN_MISSING_DATA && !allowEnglishFallback && !forceRepeat) {
             return
         }
@@ -354,6 +465,7 @@ class PersianSpeechManager(private val context: Context) {
     }
 
     fun stop() {
+        pendingUtterance = null
         lastSpokenText = ""
         lastSpokenTimeMs = 0L
         espeakEngine.stop()
@@ -363,11 +475,19 @@ class PersianSpeechManager(private val context: Context) {
     private fun ensureAudibleVolume() {
         val manager = audioManager ?: return
         try {
-            val maxVol = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            val currentVol = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            val minTarget = (maxVol * 0.8f).toInt().coerceAtLeast(1)
-            if (currentVol < minTarget) {
-                manager.setStreamVolume(AudioManager.STREAM_MUSIC, minTarget, 0)
+            val maxMusic = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val currentMusic = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val minMusicTarget = (maxMusic * 0.8f).toInt().coerceAtLeast(1)
+            if (currentMusic < minMusicTarget) {
+                manager.setStreamVolume(AudioManager.STREAM_MUSIC, minMusicTarget, 0)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val maxA11y = manager.getStreamMaxVolume(AudioManager.STREAM_ACCESSIBILITY)
+                val currentA11y = manager.getStreamVolume(AudioManager.STREAM_ACCESSIBILITY)
+                val minA11yTarget = (maxA11y * 0.8f).toInt().coerceAtLeast(1)
+                if (currentA11y < minA11yTarget) {
+                    manager.setStreamVolume(AudioManager.STREAM_ACCESSIBILITY, minA11yTarget, 0)
+                }
             }
         } catch (_: SecurityException) {
         } catch (_: Exception) {
@@ -396,7 +516,47 @@ class PersianSpeechManager(private val context: Context) {
     }
 
     fun shutdown() {
+        unregisterAccessibilityListeners()
+        pendingUtterance = null
         espeakEngine.shutdown()
         shutdownSystemTtsOnly()
+    }
+
+    companion object {
+        private const val PENDING_UTTERANCE_TTL_MS = 4500L
+
+        internal fun isKnownNonScreenReader(packageName: String, serviceId: String): Boolean {
+            val combined = "$packageName $serviceId".lowercase(Locale.US)
+            return combined.contains("selecttospeak") ||
+                combined.contains("select_to_speak") ||
+                combined.contains("switchaccess") ||
+                combined.contains("voiceaccess") ||
+                combined.contains("soundamplifier") ||
+                combined.contains("livecaption") ||
+                combined.contains("magnification")
+        }
+
+        internal fun isScreenReaderService(
+            packageName: String,
+            serviceClassName: String,
+            serviceId: String
+        ): Boolean {
+            if (isKnownNonScreenReader(packageName, serviceId)) return false
+            val pkg = packageName.lowercase(Locale.US)
+            val combined = "$pkg ${serviceClassName.lowercase(Locale.US)} ${serviceId.lowercase(Locale.US)}"
+            return combined.contains("talkback") ||
+                combined.contains("voiceassistant") ||
+                combined.contains("voiceback") ||
+                combined.contains("screenreader") ||
+                combined.contains("jieshuo") ||
+                combined.contains("commentary") ||
+                combined.contains("shineplus") ||
+                combined.contains("brailleback") ||
+                combined.contains("prudence") ||
+                pkg == "com.nirenr.talkman" ||
+                pkg == "com.google.android.marvin.talkback" ||
+                pkg == "com.samsung.android.accessibility.talkback" ||
+                pkg == "com.samsung.android.app.talkback"
+        }
     }
 }

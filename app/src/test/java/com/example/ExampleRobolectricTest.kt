@@ -574,6 +574,118 @@ class ExampleRobolectricTest {
         assertEquals(com.example.model.TorchMode.AUTO_DARK, defaults.torchMode)
         assertEquals(com.example.model.TtsEnginePreference.TALKBACK_AUTO, defaults.ttsEnginePreference)
     }
+
+    @Test
+    fun `mobilenetv3 embedder onnx model asset is bundled and valid`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val assets = context.assets.list("")?.toSet() ?: emptySet()
+        assertTrue(assets.contains(com.example.service.MobileNetV3Embedder.MODEL_ASSET_NAME))
+        val byteCount = context.assets.open(com.example.service.MobileNetV3Embedder.MODEL_ASSET_NAME).use { input ->
+            input.readBytes().size
+        }
+        assertTrue("Expected mobilenetv3_embedder.onnx >= 1MB, got $byteCount bytes", byteCount >= 1_000_000)
+    }
+
+    @Test
+    fun `custom labels bypass global yolo confidence threshold slider`() {
+        val raw = listOf(
+            "custom:کلید" to 0.62f,
+            "person" to 0.62f,
+            "chair" to 0.90f
+        )
+        val processed = PersianLabelDictionary.processLabels(
+            rawLabels = raw,
+            enabledCategories = setOf(ObjectCategory.CUSTOM, ObjectCategory.PEOPLE, ObjectCategory.FURNITURE_HOME),
+            minConfidence = 0.80f
+        )
+        assertEquals(listOf("صندلی", "کلید"), processed.map { it.labelFa })
+    }
+
+    @Test
+    fun `prototype scorer handles 1024-dim neural embeddings and negative penalty`() {
+        val dim = com.example.service.MobileNetV3Embedder.EMBEDDING_DIM
+        val pos = FloatArray(dim) { i -> if (i < 512) 1f else 0f }
+        com.example.service.MobileNetV3Embedder.normalizeL2(pos)
+
+        val probePos = FloatArray(dim) { i -> if (i < 480) 1f else if (i < 544) 0.5f else 0f }
+        com.example.service.MobileNetV3Embedder.normalizeL2(probePos)
+
+        val neg = FloatArray(dim) { i -> if (i in 256..767) 1f else 0f }
+        com.example.service.MobileNetV3Embedder.normalizeL2(neg)
+
+        val cleanScore = com.example.service.CustomObjectFeatureExtractor.scorePrototypesWithNegatives(
+            frameDescriptors = listOf(probePos),
+            positivePrototypes = listOf(pos),
+            negativePrototypes = emptyList(),
+            negTriggerThreshold = com.example.service.CustomObjectDatabase.negTriggerThresholdFor(
+                com.example.service.MobileNetV3Embedder.ENGINE_ID
+            )
+        )
+        assertTrue("Expected high neural positive score, got ${cleanScore.finalScore}", cleanScore.finalScore > 0.85f)
+
+        val penalizedScore = com.example.service.CustomObjectFeatureExtractor.scorePrototypesWithNegatives(
+            frameDescriptors = listOf(neg),
+            positivePrototypes = listOf(pos),
+            negativePrototypes = listOf(neg),
+            negTriggerThreshold = com.example.service.CustomObjectDatabase.negTriggerThresholdFor(
+                com.example.service.MobileNetV3Embedder.ENGINE_ID
+            )
+        )
+        assertTrue("Expected negative penalty to trigger", penalizedScore.negativePenalty > 0.1f)
+        assertTrue("Expected penalized score < positive score", penalizedScore.finalScore < penalizedScore.positiveScore)
+    }
+
+    @Test
+    fun `screen reader detector matches real talkback and ignores unrelated accessibility services`() {
+        // Real screen readers -> true
+        assertTrue(
+            com.example.service.PersianSpeechManager.isScreenReaderService(
+                packageName = "com.google.android.marvin.talkback",
+                serviceClassName = "com.google.android.marvin.talkback.TalkBackService",
+                serviceId = "com.google.android.marvin.talkback/.TalkBackService"
+            )
+        )
+        assertTrue(
+            com.example.service.PersianSpeechManager.isScreenReaderService(
+                packageName = "com.samsung.android.accessibility.talkback",
+                serviceClassName = "com.samsung.android.marvin.talkback.TalkBackService",
+                serviceId = "com.samsung.android.accessibility.talkback/.TalkBackService"
+            )
+        )
+        assertTrue(
+            com.example.service.PersianSpeechManager.isScreenReaderService(
+                packageName = "com.nirenr.talkman",
+                serviceClassName = "com.nirenr.talkman.TalkManAccessibilityService",
+                serviceId = "com.nirenr.talkman/.TalkManAccessibilityService"
+            )
+        )
+
+        // Non-TalkBack helpers declaring FEEDBACK_ALL_MASK or Select-to-Speak -> false
+        assertEquals(
+            false,
+            com.example.service.PersianSpeechManager.isScreenReaderService(
+                packageName = "com.google.android.marvin.talkback",
+                serviceClassName = "com.google.android.accessibility.selecttospeak.SelectToSpeakService",
+                serviceId = "com.google.android.marvin.talkback/com.google.android.accessibility.selecttospeak.SelectToSpeakService"
+            )
+        )
+        assertEquals(
+            false,
+            com.example.service.PersianSpeechManager.isScreenReaderService(
+                packageName = "com.bitwarden.android",
+                serviceClassName = "com.x8bit.bitwarden.Accessibility.AccessibilityService",
+                serviceId = "com.bitwarden.android/.AccessibilityService"
+            )
+        )
+        assertEquals(
+            false,
+            com.example.service.PersianSpeechManager.isScreenReaderService(
+                packageName = "com.miui.securitycenter",
+                serviceClassName = "com.miui.appbooster.HelperAccessibilityService",
+                serviceId = "com.miui.securitycenter/.HelperAccessibilityService"
+            )
+        )
+    }
 }
 
 

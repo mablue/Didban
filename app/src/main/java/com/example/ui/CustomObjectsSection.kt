@@ -140,7 +140,7 @@ fun CustomObjectsSection(
                     modifier = Modifier.size(24.dp)
                 )
                 Text(
-                    text = "یاد دادن شیء جدید (۱۸ افکت هوشمند)",
+                    text = "یاد دادن شیء جدید (موتور عصبی آفلاین)",
                     color = TextPrimary,
                     fontSize = 16.5.sp,
                     fontWeight = FontWeight.Black
@@ -148,7 +148,7 @@ fun CustomObjectsSection(
             }
 
             Text(
-                text = "اسم را بنویسید و ۱ تا ۵ عکس بگیرید. برنامه با چرخش، تاری، نور، برش و تیزسازی آموزش می‌دهد و بعد برای تست و تنظیم دقیق با شما همراه می‌شود.",
+                text = "اسم را بنویسید و ۱ تا ۵ عکس بگیرید. برنامه با موتور عصبی MobileNetV3 و برش هوشمند اشیاء آموزش می‌دهد و بعد برای تست و تنظیم دقیق با شما همراه می‌شود.",
                 color = TextSecondary,
                 fontSize = 12.5.sp,
                 lineHeight = 19.sp
@@ -267,7 +267,7 @@ fun CustomObjectsSection(
                             )
                         }
                         Text(
-                            text = trainingStatus ?: "در حال پردازش ۱۸ افکت آموزشی...",
+                            text = trainingStatus ?: "در حال پردازش ویژگی‌های عصبی...",
                             color = if (isTraining) AmberPrimary else SafeGreen,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold

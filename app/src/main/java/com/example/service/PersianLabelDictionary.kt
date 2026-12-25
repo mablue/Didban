@@ -564,7 +564,9 @@ object PersianLabelDictionary {
 
         val sortedRaw = rawLabels
             .asSequence()
-            .filter { it.second >= minConfidence }
+            .filter {
+                it.first.startsWith(CustomObjectDatabase.CUSTOM_PREFIX) || it.second >= minConfidence
+            }
             .sortedByDescending { it.second }
 
         for ((rawText, confidence) in sortedRaw) {

@@ -71,7 +71,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.CustomObjectSummary
-import com.example.service.CustomObjectFeatureExtractor
+import com.example.service.CustomObjectDatabase
+import com.example.service.MobileNetV3Embedder
 import com.example.ui.theme.AmberPrimary
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.RadarCyan
@@ -112,6 +113,18 @@ fun CustomObjectEditorCard(
         }
     }
 
+    val isNeural = entry.engineType == MobileNetV3Embedder.ENGINE_ID
+    val thresholdBounds = remember(entry.engineType) {
+        CustomObjectDatabase.thresholdBoundsFor(entry.engineType)
+    }
+    val (easyPreset, balancedPreset, strictPreset) = remember(entry.engineType) {
+        CustomObjectDatabase.presetsFor(entry.engineType)
+    }
+    val easyPct = (easyPreset * 100f).roundToInt()
+    val balancedPct = (balancedPreset * 100f).roundToInt()
+    val strictPct = (strictPreset * 100f).roundToInt()
+    val easyMid = (easyPreset + balancedPreset) / 2f
+    val strictMid = (balancedPreset + strictPreset) / 2f
     val thresholdPct = (sliderThreshold * 100f).roundToInt()
 
     Surface(
@@ -190,6 +203,14 @@ fun CustomObjectEditorCard(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
+                        if (isNeural) {
+                            Text(
+                                text = "موتور عصبی MobileNetV3",
+                                color = SafeGreen,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
                         if (entry.negativeSampleCount > 0) {
                             Text(
                                 text = "${entry.negativeSampleCount} پس‌زمینه اشتباه حذف‌شده",
@@ -363,10 +384,10 @@ fun CustomObjectEditorCard(
                                 Text("$thresholdPct٪", color = AmberPrimary, fontSize = 15.sp, fontWeight = FontWeight.Black)
                             }
                             Slider(
-                                value = sliderThreshold,
+                                value = sliderThreshold.coerceIn(thresholdBounds.start, thresholdBounds.endInclusive),
                                 onValueChange = { sliderThreshold = it },
                                 onValueChangeFinished = { onSetThreshold(sliderThreshold) },
-                                valueRange = CustomObjectFeatureExtractor.MIN_MATCH_THRESHOLD..CustomObjectFeatureExtractor.MAX_MATCH_THRESHOLD,
+                                valueRange = thresholdBounds,
                                 colors = SliderDefaults.colors(
                                     thumbColor = AmberPrimary,
                                     activeTrackColor = AmberPrimary,
@@ -383,29 +404,29 @@ fun CustomObjectEditorCard(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 ThresholdMiniPill(
-                                    label = "راحت ۶۸٪",
-                                    active = sliderThreshold < 0.73f,
+                                    label = "راحت $easyPct٪",
+                                    active = sliderThreshold < easyMid,
                                     onClick = {
-                                        sliderThreshold = 0.68f
-                                        onSetThreshold(0.68f)
+                                        sliderThreshold = easyPreset
+                                        onSetThreshold(easyPreset)
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
                                 ThresholdMiniPill(
-                                    label = "متعادل ۷۸٪",
-                                    active = sliderThreshold in 0.73f..0.82f,
+                                    label = "متعادل $balancedPct٪",
+                                    active = sliderThreshold in easyMid..strictMid,
                                     onClick = {
-                                        sliderThreshold = 0.78f
-                                        onSetThreshold(0.78f)
+                                        sliderThreshold = balancedPreset
+                                        onSetThreshold(balancedPreset)
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
                                 ThresholdMiniPill(
-                                    label = "دقیق ۸۷٪",
-                                    active = sliderThreshold > 0.82f,
+                                    label = "دقیق $strictPct٪",
+                                    active = sliderThreshold > strictMid,
                                     onClick = {
-                                        sliderThreshold = 0.87f
-                                        onSetThreshold(0.87f)
+                                        sliderThreshold = strictPreset
+                                        onSetThreshold(strictPreset)
                                     },
                                     modifier = Modifier.weight(1f)
                                 )

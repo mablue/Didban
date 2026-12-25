@@ -19,6 +19,7 @@ import com.example.service.EmergencyActionManager
 import com.example.service.PersianLabelDictionary
 import com.example.service.PersianSpeechManager
 import android.graphics.Bitmap
+import android.graphics.RectF
 import com.example.model.CalibrationFeedback
 import com.example.model.CalibrationProbeResult
 import com.example.model.CustomObjectSummary
@@ -73,6 +74,7 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
 
     private val calibrationLock = Any()
     private var lastCalibrationBitmap: Bitmap? = null
+    private var lastCalibrationBoxes: List<RectF> = emptyList()
 
     private val _detectedItems = MutableStateFlow<List<RecognizedItem>>(emptyList())
     val detectedItems: StateFlow<List<RecognizedItem>> = _detectedItems.asStateFlow()
@@ -364,7 +366,11 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         _isTrainingCustomObject.value = true
-        _customTrainingStatus.value = "در حال ساخت نمونه‌های چرخیده‌شده، برش‌خورده و تغییر نور..."
+        _customTrainingStatus.value = if (customObjectDatabase.isNeuralEngineActive) {
+            "در حال استخراج ویژگی‌های عصبی و ساخت نمونه‌های چندزاویه..."
+        } else {
+            "در حال ساخت نمونه‌های چرخیده‌شده، برش‌خورده و تغییر نور..."
+        }
 
         viewModelScope.launch(Dispatchers.Default) {
             val result = try {
@@ -389,7 +395,7 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
                     prefsRepo.setEnabledCategories(preferences.value.enabledCategories + ObjectCategory.CUSTOM)
                 }
                 _customTrainingStatus.value =
-                    "«${summary.labelFa}» با ${summary.sourcePhotoCount} عکس و ${summary.augmentedSampleCount} نمونه آموزشی ذخیره شد (${augNames.size} افکت جدید). حالا تست کنیم!"
+                    "«${summary.labelFa}» با ${summary.sourcePhotoCount} عکس و ${summary.augmentedSampleCount} نمونه آموزشی (${augNames.size} زاویه و نور جدید) ذخیره شد. حالا تست کنیم!"
                 _lastCalibrationResult.value = null
                 _calibrationObjectId.value = summary.id
                 if (preferences.value.speechEnabled) {
@@ -403,6 +409,21 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
                 _customTrainingStatus.value = "خطا در پردازش عکس برای آموزش شیء"
             }
             _isTrainingCustomObject.value = false
+        }
+    }
+
+    fun notifyCaptureFailed() {
+        val msg = "عکس گرفته نشد، دوباره امتحان کنید"
+        _customTrainingStatus.value = msg
+        if (preferences.value.speechEnabled) {
+            val prefs = preferences.value
+            val useFinglish = ttsStatus.value == TtsStatus.PERSIAN_MISSING_DATA && prefs.allowEnglishFallback
+            val payload = if (useFinglish) PersianLabelDictionary.persianToFinglish(msg) else msg
+            speechManager.speakText(
+                text = payload,
+                allowEnglishFallback = prefs.allowEnglishFallback,
+                forceRepeat = true
+            )
         }
     }
 
@@ -483,27 +504,32 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         _calibrationObjectId.value = null
     }
 
-    fun evaluateCustomObjectFrame(objectId: String, frameBitmap: Bitmap) {
+    fun evaluateCustomObjectFrame(
+        objectId: String,
+        frameBitmap: Bitmap,
+        candidateBoxes: List<RectF> = emptyList()
+    ) {
         _isCalibrationBusy.value = true
         val copy = try {
             frameBitmap.copy(Bitmap.Config.ARGB_8888, false)
         } catch (_: Exception) {
             null
         }
-        replaceLastCalibrationBitmap(copy)
+        replaceLastCalibrationBitmap(copy, candidateBoxes)
         try {
             frameBitmap.recycle()
         } catch (_: Exception) {
         }
 
         viewModelScope.launch(Dispatchers.Default) {
-            val safeCopy = synchronized(calibrationLock) {
-                lastCalibrationBitmap?.let { bmp ->
+            val (safeCopy, boxes) = synchronized(calibrationLock) {
+                val bmpCopy = lastCalibrationBitmap?.let { bmp ->
                     if (!bmp.isRecycled) bmp.copy(Bitmap.Config.ARGB_8888, false) else null
                 }
+                bmpCopy to lastCalibrationBoxes
             }
             val result = try {
-                safeCopy?.let { customObjectDatabase.evaluateLiveFrame(objectId, it) }
+                safeCopy?.let { customObjectDatabase.evaluateLiveFrame(objectId, it, boxes) }
             } finally {
                 try {
                     safeCopy?.recycle()
@@ -527,14 +553,18 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun captureAndRejectFalsePositiveFrame(objectId: String, frameBitmap: Bitmap) {
+    fun captureAndRejectFalsePositiveFrame(
+        objectId: String,
+        frameBitmap: Bitmap,
+        candidateBoxes: List<RectF> = emptyList()
+    ) {
         _isCalibrationBusy.value = true
         val copy = try {
             frameBitmap.copy(Bitmap.Config.ARGB_8888, false)
         } catch (_: Exception) {
             null
         }
-        replaceLastCalibrationBitmap(copy)
+        replaceLastCalibrationBitmap(copy, candidateBoxes)
         try {
             frameBitmap.recycle()
         } catch (_: Exception) {
@@ -548,16 +578,18 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         _isCalibrationBusy.value = true
         viewModelScope.launch(Dispatchers.Default) {
-            val safeCopy = synchronized(calibrationLock) {
-                lastCalibrationBitmap?.let { bmp ->
+            val (safeCopy, boxes) = synchronized(calibrationLock) {
+                val bmpCopy = lastCalibrationBitmap?.let { bmp ->
                     if (!bmp.isRecycled) bmp.copy(Bitmap.Config.ARGB_8888, false) else null
                 }
+                bmpCopy to lastCalibrationBoxes
             }
             val result = try {
                 customObjectDatabase.applyCalibrationFeedback(
                     objectId = objectId,
                     feedback = feedback,
-                    frameBitmap = safeCopy
+                    frameBitmap = safeCopy,
+                    candidateBoxes = boxes
                 )
             } finally {
                 try {
@@ -594,10 +626,14 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         trainCustomObjectFromBitmap(labelFa = labelFa, bitmap = safeCopy, targetId = objectId)
     }
 
-    private fun replaceLastCalibrationBitmap(newBitmap: Bitmap?) {
+    private fun replaceLastCalibrationBitmap(
+        newBitmap: Bitmap?,
+        newBoxes: List<RectF> = emptyList()
+    ) {
         val old = synchronized(calibrationLock) {
             val prev = lastCalibrationBitmap
             lastCalibrationBitmap = newBitmap
+            lastCalibrationBoxes = newBoxes
             _hasCapturedTestFrame.value = newBitmap != null
             prev
         }
@@ -937,6 +973,7 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         replaceLastCalibrationBitmap(null)
+        customObjectDatabase.close()
         emergencyManager.stopAlarm()
         emergencyManager.stopCallSequence()
         speechManager.shutdown()

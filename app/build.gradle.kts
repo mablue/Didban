@@ -194,8 +194,45 @@ tasks.register("ensureYolov8nModel") {
   }
 }
 
+tasks.register("ensureMobilenetEmbedderModel") {
+  val modelFile = layout.projectDirectory.file("src/main/assets/mobilenetv3_embedder.onnx").asFile
+  doLast {
+    if (modelFile.exists() && modelFile.length() >= 1_000_000L) {
+      return@doLast
+    }
+    modelFile.parentFile.mkdirs()
+    val tempFile = File("${modelFile.absolutePath}.tmp")
+    val url = "https://huggingface.co/t9749/mobilenetv3-small-features-onnx/resolve/main/mnv3s_feat_fp16.onnx"
+    val client = HttpClient.newBuilder()
+      .followRedirects(HttpClient.Redirect.ALWAYS)
+      .connectTimeout(Duration.ofSeconds(15))
+      .build()
+    try {
+      println("Downloading MobileNetV3-Small embedder ONNX model from $url ...")
+      val request = HttpRequest.newBuilder()
+        .uri(URI.create(url))
+        .timeout(Duration.ofSeconds(60))
+        .GET()
+        .build()
+      val response = client.send(request, HttpResponse.BodyHandlers.ofFile(tempFile.toPath()))
+      if (response.statusCode() in 200..299 && tempFile.exists() && tempFile.length() >= 1_000_000L) {
+        tempFile.copyTo(modelFile, overwrite = true)
+        tempFile.delete()
+        println("MobileNetV3-Small embedder ONNX model ready: ${modelFile.length()} bytes")
+      } else {
+        println("MobileNetV3 download returned HTTP ${response.statusCode()} (${tempFile.length()} bytes)")
+        tempFile.delete()
+      }
+    } catch (e: Exception) {
+      println("Could not download MobileNetV3 embedder from $url: ${e.message}")
+      tempFile.delete()
+    }
+  }
+}
+
 tasks.named("preBuild").configure {
   dependsOn("ensureYolov8nModel")
+  dependsOn("ensureMobilenetEmbedderModel")
 }
 
 // Some unused dependencies are commented out below instead of being removed.

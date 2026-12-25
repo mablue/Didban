@@ -66,6 +66,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.model.CalibrationFeedback
 import com.example.model.CalibrationProbeResult
 import com.example.model.CustomObjectSummary
+import com.example.service.CustomObjectDatabase
+import com.example.service.MobileNetV3Embedder
 import com.example.ui.theme.AmberPrimary
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.RadarCyan
@@ -103,6 +105,15 @@ fun CustomObjectTestDialog(
         }
     }
     val thresholdPct = (entry.matchThreshold * 100f).roundToInt()
+    val isNeural = entry.engineType == MobileNetV3Embedder.ENGINE_ID
+    val (easyPreset, balancedPreset, strictPreset) = remember(entry.engineType) {
+        CustomObjectDatabase.presetsFor(entry.engineType)
+    }
+    val easyPct = (easyPreset * 100f).roundToInt()
+    val balancedPct = (balancedPreset * 100f).roundToInt()
+    val strictPct = (strictPreset * 100f).roundToInt()
+    val easyMid = (easyPreset + balancedPreset) / 2f
+    val strictMid = (balancedPreset + strictPreset) / 2f
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -221,6 +232,14 @@ fun CustomObjectTestDialog(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
+                            if (isNeural) {
+                                Text(
+                                    text = "موتور عصبی MobileNetV3",
+                                    color = SafeGreen,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                            }
                         }
                     }
 
@@ -230,25 +249,25 @@ fun CustomObjectTestDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         CalibrationPresetChip(
-                            label = "راحت ۶۸٪",
-                            selected = entry.matchThreshold < 0.73f,
-                            onClick = { onSetThreshold(0.68f) },
+                            label = "راحت $easyPct٪",
+                            selected = entry.matchThreshold < easyMid,
+                            onClick = { onSetThreshold(easyPreset) },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("calib_preset_easy")
                         )
                         CalibrationPresetChip(
-                            label = "متعادل ۷۸٪",
-                            selected = entry.matchThreshold in 0.73f..0.82f,
-                            onClick = { onSetThreshold(0.78f) },
+                            label = "متعادل $balancedPct٪",
+                            selected = entry.matchThreshold in easyMid..strictMid,
+                            onClick = { onSetThreshold(balancedPreset) },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("calib_preset_balanced")
                         )
                         CalibrationPresetChip(
-                            label = "دقیق ۸۷٪",
-                            selected = entry.matchThreshold > 0.82f,
-                            onClick = { onSetThreshold(0.87f) },
+                            label = "دقیق $strictPct٪",
+                            selected = entry.matchThreshold > strictMid,
+                            onClick = { onSetThreshold(strictPreset) },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("calib_preset_strict")

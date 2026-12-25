@@ -88,7 +88,7 @@ object CustomObjectFeatureExtractor {
             prototypes.add(fallback)
         }
 
-        val thumbBuf = createCenterCropScaled(src, cropFraction = 0.92f, targetSize = 180)
+        val thumbBuf = createCenterCropScaled(src, cropFraction = 0.92f, targetSize = 320)
         val thumb = Bitmap.createBitmap(thumbBuf.width, thumbBuf.height, Bitmap.Config.ARGB_8888)
         thumb.setPixels(thumbBuf.pixels, 0, thumbBuf.width, 0, 0, thumbBuf.width, thumbBuf.height)
 
@@ -133,19 +133,20 @@ object CustomObjectFeatureExtractor {
     }
 
     fun computeCentroid(prototypes: List<FloatArray>): FloatArray {
-        val centroid = FloatArray(FEATURE_DIM)
+        val dim = prototypes.firstOrNull { it.isNotEmpty() }?.size ?: FEATURE_DIM
+        val centroid = FloatArray(dim)
         if (prototypes.isEmpty()) return centroid
         var count = 0
         for (p in prototypes) {
-            if (p.size == FEATURE_DIM) {
-                for (i in 0 until FEATURE_DIM) {
+            if (p.size == dim) {
+                for (i in 0 until dim) {
                     centroid[i] += p[i]
                 }
                 count++
             }
         }
         if (count > 0) {
-            normalizeSlice(centroid, 0, FEATURE_DIM, weight = 1f)
+            normalizeSlice(centroid, 0, dim, weight = 1f)
         }
         return centroid
     }
@@ -173,23 +174,29 @@ object CustomObjectFeatureExtractor {
         frameDescriptors: List<FloatArray>,
         positivePrototypes: List<FloatArray>,
         negativePrototypes: List<FloatArray>,
-        cachedPositiveCentroid: FloatArray? = null
+        cachedPositiveCentroid: FloatArray? = null,
+        negTriggerThreshold: Float = 0.56f
     ): PrototypeMatchScore {
         if (frameDescriptors.isEmpty() || positivePrototypes.isEmpty()) {
             return PrototypeMatchScore(0f, 0f, 0f, null)
         }
 
+        val dim = positivePrototypes.firstOrNull { it.isNotEmpty() }?.size
+            ?: return PrototypeMatchScore(0f, 0f, 0f, null)
+
         val centroid = cachedPositiveCentroid
-            ?.takeIf { it.size == FEATURE_DIM }
+            ?.takeIf { it.size == dim }
             ?: computeCentroid(positivePrototypes)
 
         val k = min(4, positivePrototypes.size)
-        var bestResult = PrototypeMatchScore(0f, 0f, 0f, frameDescriptors.first())
+        var bestResult = PrototypeMatchScore(0f, 0f, 0f, null)
+        val negDenom = (1f - negTriggerThreshold).coerceAtLeast(0.15f)
 
         for (probe in frameDescriptors) {
-            if (probe.size != FEATURE_DIM) continue
+            if (probe.size != dim) continue
             val topScores = FloatArray(k) { -1f }
             for (proto in positivePrototypes) {
+                if (proto.size != dim) continue
                 val sim = cosineSimilarity(probe, proto)
                 if (sim > topScores[topScores.lastIndex]) {
                     topScores[topScores.lastIndex] = sim
@@ -219,18 +226,19 @@ object CustomObjectFeatureExtractor {
             if (negativePrototypes.isNotEmpty()) {
                 var maxNeg = -1f
                 for (neg in negativePrototypes) {
+                    if (neg.size != dim) continue
                     val sim = cosineSimilarity(probe, neg)
                     if (sim > maxNeg) maxNeg = sim
                 }
-                if (maxNeg > 0.56f) {
-                    val basePen = ((maxNeg - 0.56f) / 0.44f).coerceIn(0f, 1f) * 0.42f
+                if (maxNeg > negTriggerThreshold) {
+                    val basePen = ((maxNeg - negTriggerThreshold) / negDenom).coerceIn(0f, 1f) * 0.42f
                     val relativeMargin = (maxNeg - positiveScore + 0.06f).coerceIn(0f, 0.30f) * 0.65f
                     negPenalty = (basePen + relativeMargin).coerceIn(0f, 0.60f)
                 }
             }
 
             val finalScore = (positiveScore - negPenalty).coerceIn(0f, 1f)
-            if (finalScore > bestResult.finalScore || bestResult.bestProbeDescriptor == null) {
+            if (bestResult.bestProbeDescriptor == null || finalScore > bestResult.finalScore) {
                 bestResult = PrototypeMatchScore(
                     finalScore = finalScore,
                     positiveScore = positiveScore,
@@ -248,16 +256,20 @@ object CustomObjectFeatureExtractor {
     fun suggestCalibrationUpdate(
         currentThreshold: Float,
         measuredSimilarity: Float?,
-        feedback: CalibrationFeedback
+        feedback: CalibrationFeedback,
+        minThreshold: Float = MIN_MATCH_THRESHOLD,
+        maxThreshold: Float = MAX_MATCH_THRESHOLD,
+        step: Float = 0.05f
     ): CalibrationSuggestion {
-        val clampedCurrent = currentThreshold.coerceIn(MIN_MATCH_THRESHOLD, MAX_MATCH_THRESHOLD)
+        val clampedCurrent = currentThreshold.coerceIn(minThreshold, maxThreshold)
+        val bump = step.coerceIn(0.02f, 0.10f)
         return when (feedback) {
             CalibrationFeedback.FALSE_POSITIVE -> {
                 val target = if (measuredSimilarity != null) {
-                    max(clampedCurrent + 0.05f, measuredSimilarity + 0.04f)
+                    max(clampedCurrent + bump, measuredSimilarity + bump * 0.75f)
                 } else {
-                    clampedCurrent + 0.06f
-                }.coerceIn(MIN_MATCH_THRESHOLD, MAX_MATCH_THRESHOLD)
+                    clampedCurrent + bump * 1.2f
+                }.coerceIn(minThreshold, maxThreshold)
                 val pct = (target * 100f).roundToInt()
                 CalibrationSuggestion(
                     newThreshold = target,
@@ -267,11 +279,12 @@ object CustomObjectFeatureExtractor {
             }
 
             CalibrationFeedback.MISSED_DETECTION -> {
-                val target = if (measuredSimilarity != null && measuredSimilarity in 0.30f..clampedCurrent) {
-                    min(clampedCurrent - 0.04f, measuredSimilarity - 0.03f)
+                val lowFloor = (minThreshold - 0.15f).coerceAtLeast(0.10f)
+                val target = if (measuredSimilarity != null && measuredSimilarity in lowFloor..clampedCurrent) {
+                    min(clampedCurrent - bump * 0.8f, measuredSimilarity - bump * 0.6f)
                 } else {
-                    clampedCurrent - 0.06f
-                }.coerceIn(MIN_MATCH_THRESHOLD, MAX_MATCH_THRESHOLD)
+                    clampedCurrent - bump * 1.2f
+                }.coerceIn(minThreshold, maxThreshold)
                 val pct = (target * 100f).roundToInt()
                 CalibrationSuggestion(
                     newThreshold = target,

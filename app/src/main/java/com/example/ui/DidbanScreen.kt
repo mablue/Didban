@@ -318,6 +318,8 @@ fun DidbanScreen(
                     cameraAnalyzer.requestNextFrameForTraining { bmp ->
                         if (bmp != null) {
                             viewModel.trainCustomObjectFromBitmap(labelFa, bmp, targetId)
+                        } else {
+                            viewModel.notifyCaptureFailed()
                         }
                     }
                 },
@@ -401,6 +403,8 @@ fun DidbanScreen(
                     cameraAnalyzer.requestNextFrameForTraining { bmp ->
                         if (bmp != null) {
                             viewModel.trainCustomObjectFromBitmap(labelFa, bmp, null)
+                        } else {
+                            viewModel.notifyCaptureFailed()
                         }
                     }
                 },
@@ -427,14 +431,20 @@ fun DidbanScreen(
                 onRunLiveTest = {
                     cameraAnalyzer.requestNextFrameForTraining { bmp ->
                         if (bmp != null) {
-                            viewModel.evaluateCustomObjectFrame(calibratingEntry.id, bmp)
+                            val boxes = cameraAnalyzer.detectCandidateBoxes(bmp)
+                            viewModel.evaluateCustomObjectFrame(calibratingEntry.id, bmp, boxes)
+                        } else {
+                            viewModel.notifyCaptureFailed()
                         }
                     }
                 },
                 onCaptureNegativeFrame = {
                     cameraAnalyzer.requestNextFrameForTraining { bmp ->
                         if (bmp != null) {
-                            viewModel.captureAndRejectFalsePositiveFrame(calibratingEntry.id, bmp)
+                            val boxes = cameraAnalyzer.detectCandidateBoxes(bmp)
+                            viewModel.captureAndRejectFalsePositiveFrame(calibratingEntry.id, bmp, boxes)
+                        } else {
+                            viewModel.notifyCaptureFailed()
                         }
                     }
                 },

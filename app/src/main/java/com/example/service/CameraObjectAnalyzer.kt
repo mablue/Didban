@@ -3,6 +3,7 @@ package com.example.service
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.graphics.RectF
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
@@ -83,11 +84,25 @@ class CameraObjectAnalyzer(
     }
 
     val activeEngineLabel: String
-        get() = if (yolov8Detector != null) {
-            "YOLOv8n (آفلاین و بهینه)"
-        } else {
-            "مدل YOLOv8n بارگذاری نشد"
+        get() = when {
+            yolov8Detector != null && customObjectDatabase?.isNeuralEngineActive == true ->
+                "YOLOv8n + MobileNetV3 (آفلاین)"
+            yolov8Detector != null ->
+                "YOLOv8n (آفلاین و بهینه)"
+            else ->
+                "مدل YOLOv8n بارگذاری نشد"
         }
+
+    fun detectCandidateBoxes(bitmap: Bitmap): List<RectF> {
+        val yolo = yolov8Detector ?: return emptyList()
+        return try {
+            yolo.detectWithBoxes(bitmap, minConfidence = 0.28f)
+                .take(4)
+                .map { it.normalizedRect }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 
     val isModelLoaded: Boolean
         get() = yolov8Detector != null
@@ -396,13 +411,18 @@ class CameraObjectAnalyzer(
         try {
             upright = createUprightBitmap(imageProxy)
             if (upright != null) {
-                val yoloDetections = if (yolo != null) {
-                    yolo.detect(upright, minConfidence = 0.28f)
+                val yoloBoxes = if (yolo != null) {
+                    yolo.detectWithBoxes(upright, minConfidence = 0.28f)
                 } else {
                     emptyList()
                 }
+                val yoloDetections = yoloBoxes
+                    .groupBy { it.label }
+                    .map { (label, group) -> label to group.maxOf { it.confidence } }
+                    .sortedByDescending { it.second }
+                val candidateRects = yoloBoxes.take(4).map { it.normalizedRect }
                 val customDetections = if (runCustom) {
-                    customDb.matchFrame(upright)
+                    customDb.matchFrame(upright, candidateBoxes = candidateRects)
                 } else {
                     emptyList()
                 }

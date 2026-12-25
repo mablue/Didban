@@ -94,7 +94,8 @@ data class CustomObjectSummary(
     val falsePositives: Int = 0,
     val missedCount: Int = 0,
     val photos: List<CustomObjectPhoto> = emptyList(),
-    val autoHintFa: String? = null
+    val autoHintFa: String? = null,
+    val engineType: String = "mnv3_1024"
 )
 
 data class RecognizedItem(
