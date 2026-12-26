@@ -213,67 +213,6 @@ class MobileNetV3Embedder private constructor(
     }
 
     /**
-     * Fast 4-view extractor used during multi-angle burst capture (3-5 real photos).
-     * Because the user already gives multiple real viewpoints, 4 clean views per shot
-     * delivers stronger generalization in half the CPU time of single-photo mode.
-     */
-    @Synchronized
-    fun extractFastAngleEmbeddings(sourceBitmap: Bitmap): Pair<List<String>, List<FloatArray>> {
-        if (sourceBitmap.isRecycled || sourceBitmap.width <= 1 || sourceBitmap.height <= 1) {
-            return emptyList<String>() to emptyList()
-        }
-        val names = mutableListOf<String>()
-        val vectors = mutableListOf<FloatArray>()
-
-        val w = sourceBitmap.width
-        val h = sourceBitmap.height
-        val baseSide = min(w, h)
-
-        fun addCrop(name: String, frac: Float) {
-            val side = (baseSide * frac).toInt().coerceAtLeast(16)
-            val l = (w - side) / 2
-            val t = (h - side) / 2
-            extractEmbedding(sourceBitmap, Rect(l, t, l + side, t + side))?.let {
-                names.add(name)
-                vectors.add(it)
-            }
-        }
-
-        // 1-2: Primary & tight center framing
-        addCrop("اصلی", 0.90f)
-        addCrop("برش نزدیک", 0.64f)
-
-        // 3-4: Mirror flip & gentle brightness shift
-        val centerSide = (baseSide * 0.86f).toInt().coerceAtLeast(16)
-        val cLeft = (w - centerSide) / 2
-        val cTop = (h - centerSide) / 2
-        val croppedCenter = try {
-            Bitmap.createBitmap(sourceBitmap, cLeft, cTop, centerSide, centerSide)
-        } catch (_: Exception) {
-            null
-        }
-        if (croppedCenter != null) {
-            try {
-                val flipped = transformBitmap(croppedCenter, flipX = true, degrees = 0f, brightness = 1f)
-                extractEmbedding(flipped)?.let { names.add("آینه‌ای"); vectors.add(it) }
-                flipped.recycle()
-
-                val lit = transformBitmap(croppedCenter, flipX = false, degrees = 0f, brightness = 1.12f)
-                extractEmbedding(lit)?.let { names.add("روشنایی"); vectors.add(it) }
-                lit.recycle()
-            } catch (_: Exception) {
-            } finally {
-                try {
-                    croppedCenter.recycle()
-                } catch (_: Exception) {
-                }
-            }
-        }
-
-        return names to vectors
-    }
-
-    /**
      * Extracts object-centric multi-region probe embeddings from a live camera frame:
      *  - Up to 4 strongest YOLOv8n detected bounding boxes (strips background completely!)
      *  - Center framing crops (82%, 58%, 40%) for objects YOLO doesn't have a box class for
