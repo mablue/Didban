@@ -1,11 +1,16 @@
 package com.example.ui
 
+import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +29,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.CameraAlt
@@ -61,8 +68,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -77,7 +87,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.graphics.Bitmap
 import com.example.model.CustomObjectSummary
 import com.example.model.ModelResolutionPreset
 import com.example.model.ObjectCategory
@@ -117,18 +126,8 @@ fun SettingsSheet(
     activeVisionEngineLabel: String,
     isThermalThrottling: Boolean,
     customObjects: List<CustomObjectSummary>,
-    customTrainingStatus: String?,
-    isTrainingCustomObject: Boolean,
-    hasCameraPermission: Boolean,
-    onCaptureCustomFromCamera: (String, String?) -> Unit,
-    onTrainCustomFromBitmap: (String, Bitmap, String?) -> Unit,
-    onToggleCustomObject: (String, Boolean) -> Unit,
-    onRenameCustomObject: (String, String) -> Unit,
-    onSetCustomObjectThreshold: (String, Float) -> Unit,
-    onDeleteCustomObjectPhoto: (String, String) -> Unit,
-    onResetCustomObjectCalibration: (String) -> Unit,
-    onOpenCalibrationTest: (String) -> Unit,
-    onDeleteCustomObject: (String) -> Unit,
+    onOpenHomeAddCustom: () -> Unit,
+    onManageCustomObjectFromSettings: (CustomObjectSummary) -> Unit,
     onDismiss: () -> Unit,
     onSetSpeechEnabled: (Boolean) -> Unit,
     onSetSpeechSpeed: (Float, Boolean) -> Unit,
@@ -275,18 +274,8 @@ fun SettingsSheet(
                                 activeVisionEngineLabel = activeVisionEngineLabel,
                                 isThermalThrottling = isThermalThrottling,
                                 customObjects = customObjects,
-                                customTrainingStatus = customTrainingStatus,
-                                isTrainingCustomObject = isTrainingCustomObject,
-                                hasCameraPermission = hasCameraPermission,
-                                onCaptureCustomFromCamera = onCaptureCustomFromCamera,
-                                onTrainCustomFromBitmap = onTrainCustomFromBitmap,
-                                onToggleCustomObject = onToggleCustomObject,
-                                onRenameCustomObject = onRenameCustomObject,
-                                onSetCustomObjectThreshold = onSetCustomObjectThreshold,
-                                onDeleteCustomObjectPhoto = onDeleteCustomObjectPhoto,
-                                onResetCustomObjectCalibration = onResetCustomObjectCalibration,
-                                onOpenCalibrationTest = onOpenCalibrationTest,
-                                onDeleteCustomObject = onDeleteCustomObject,
+                                onOpenHomeAddCustom = onOpenHomeAddCustom,
+                                onManageCustomObjectFromSettings = onManageCustomObjectFromSettings,
                                 onToggleCategory = onToggleCategory,
                                 onEnableAllCategories = onEnableAllCategories,
                                 onToggleIndividualLabel = onToggleIndividualLabel,
@@ -502,18 +491,8 @@ private fun CategoriesAndModelTabContent(
     activeVisionEngineLabel: String,
     isThermalThrottling: Boolean,
     customObjects: List<CustomObjectSummary>,
-    customTrainingStatus: String?,
-    isTrainingCustomObject: Boolean,
-    hasCameraPermission: Boolean,
-    onCaptureCustomFromCamera: (String, String?) -> Unit,
-    onTrainCustomFromBitmap: (String, Bitmap, String?) -> Unit,
-    onToggleCustomObject: (String, Boolean) -> Unit,
-    onRenameCustomObject: (String, String) -> Unit,
-    onSetCustomObjectThreshold: (String, Float) -> Unit,
-    onDeleteCustomObjectPhoto: (String, String) -> Unit,
-    onResetCustomObjectCalibration: (String) -> Unit,
-    onOpenCalibrationTest: (String) -> Unit,
-    onDeleteCustomObject: (String) -> Unit,
+    onOpenHomeAddCustom: () -> Unit,
+    onManageCustomObjectFromSettings: (CustomObjectSummary) -> Unit,
     onToggleCategory: (ObjectCategory) -> Unit,
     onEnableAllCategories: () -> Unit,
     onToggleIndividualLabel: (ObjectCategory, String) -> Unit,
@@ -525,20 +504,10 @@ private fun CategoriesAndModelTabContent(
     onResetModelSettings: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        CustomObjectsSection(
+        HomeCustomObjectsShortcutCard(
             customObjects = customObjects,
-            trainingStatus = customTrainingStatus,
-            isTraining = isTrainingCustomObject,
-            hasCameraPermission = hasCameraPermission,
-            onCaptureFromCamera = onCaptureCustomFromCamera,
-            onTrainFromBitmap = onTrainCustomFromBitmap,
-            onToggleCustomObject = onToggleCustomObject,
-            onRenameCustomObject = onRenameCustomObject,
-            onSetCustomObjectThreshold = onSetCustomObjectThreshold,
-            onDeleteCustomObjectPhoto = onDeleteCustomObjectPhoto,
-            onResetCustomObjectCalibration = onResetCustomObjectCalibration,
-            onOpenCalibrationTest = onOpenCalibrationTest,
-            onDeleteCustomObject = onDeleteCustomObject
+            onOpenHomeAddCustom = onOpenHomeAddCustom,
+            onManageCustomObject = onManageCustomObjectFromSettings
         )
 
         CategoriesPickerSection(
@@ -966,3 +935,297 @@ private fun ToggleRowCard(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HomeCustomObjectsShortcutCard(
+    customObjects: List<CustomObjectSummary>,
+    onOpenHomeAddCustom: () -> Unit,
+    onManageCustomObject: (CustomObjectSummary) -> Unit
+) {
+    Surface(
+        color = SurfaceElevated,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, SurfaceBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("card_custom_objects_shortcut")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = AmberPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "اشیاء شخصی (${customObjects.size})",
+                        color = TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+
+            Text(
+                text = "افزودن خودکار چندزاویه، تغییر نام، دقت و حذف مستقیم از صفحه اول انجام می‌شود.",
+                color = TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp
+            )
+
+            if (customObjects.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    customObjects.forEach { entry ->
+                        val thumb = remember(entry.thumbnailPath) {
+                            entry.thumbnailPath?.let { path ->
+                                try {
+                                    BitmapFactory.decodeFile(path)?.asImageBitmap()
+                                } catch (_: Exception) {
+                                    null
+                                }
+                            }
+                        }
+                        Surface(
+                            color = SurfaceDark,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (entry.enabled) SafeGreen.copy(alpha = 0.7f) else SurfaceBorder
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clickable { onManageCustomObject(entry) }
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Button
+                                    contentDescription = "مدیریت ${entry.labelFa}"
+                                }
+                                .testTag("shortcut_custom_${entry.id}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                if (thumb != null) {
+                                    Image(
+                                        bitmap = thumb,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .border(1.dp, SurfaceBorder, RoundedCornerShape(8.dp))
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = if (entry.enabled) SafeGreen else TextSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Text(
+                                    text = entry.labelFa,
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = onOpenHomeAddCustom,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AmberPrimary,
+                    contentColor = Color.Black
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("btn_settings_add_custom")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "افزودن شیء جدید",
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+        }
+    }
+}
+
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HomeCustomObjectsShortcutCard(
+    customObjects: List<CustomObjectSummary>,
+    onOpenHomeAddCustom: () -> Unit,
+    onManageCustomObject: (CustomObjectSummary) -> Unit
+) {
+    Surface(
+        color = SurfaceElevated,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, SurfaceBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("card_custom_objects_shortcut")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = AmberPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "اشیاء شخصی (${customObjects.size})",
+                        color = TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+
+            Text(
+                text = "افزودن خودکار چندزاویه، تغییر نام، دقت و حذف مستقیم از صفحه اول انجام می‌شود.",
+                color = TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp
+            )
+
+            if (customObjects.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    customObjects.forEach { entry ->
+                        val thumb = remember(entry.thumbnailPath) {
+                            entry.thumbnailPath?.let { path ->
+                                try {
+                                    BitmapFactory.decodeFile(path)?.asImageBitmap()
+                                } catch (_: Exception) {
+                                    null
+                                }
+                            }
+                        }
+                        Surface(
+                            color = SurfaceDark,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (entry.enabled) SafeGreen.copy(alpha = 0.7f) else SurfaceBorder
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clickable { onManageCustomObject(entry) }
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Button
+                                    contentDescription = "مدیریت ${entry.labelFa}"
+                                }
+                                .testTag("shortcut_custom_${entry.id}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                if (thumb != null) {
+                                    Image(
+                                        bitmap = thumb,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .border(1.dp, SurfaceBorder, RoundedCornerShape(8.dp))
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = if (entry.enabled) SafeGreen else TextSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Text(
+                                    text = entry.labelFa,
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = onOpenHomeAddCustom,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AmberPrimary,
+                    contentColor = Color.Black
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("btn_settings_add_custom")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "افزودن شیء جدید",
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+        }
+    }
+}
+

@@ -344,39 +344,49 @@ jobs:
             mv "$GENERATED_BIN" "$TARGET_BIN"
           fi
 
-          # Generate SHA-256 checksums for all release files
-          (cd dist-release && sha256sum *.apk *.aab *.bin > SHA256SUMS.txt)
-          ls -lh dist-release/
+          # Keep R8 mapping directly in release assets (no Actions artifact quota consumed)
+          cp app/build/outputs/mapping/release/mapping.txt "dist-release/didban-v${AUTO_VERSION_NAME}-mapping.txt"
 
-      - name: Upload R8 Split APKs, Bundle & Mapping Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: didban-r8-v${{ env.AUTO_VERSION_NAME }}-vc${{ env.AUTO_VERSION_CODE }}
-          retention-days: 30
-          path: |
-            dist-release/*
-            app/build/outputs/mapping/release/mapping.txt
+          # Generate SHA-256 checksums for all release files
+          (cd dist-release && rm -f SHA256SUMS.txt && sha256sum *.apk *.aab *.bin didban-*-mapping.txt > SHA256SUMS.txt)
+          ls -lh dist-release/
 
       - name: Publish Tagged GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: dist-release/*
           generate_release_notes: true
 
-      - name: Publish Rolling Latest GitHub Release
+      - name: Clean stale assets on rolling pre-release
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view latest-apk >/dev/null 2>&1; then
+            ASSETS=$(gh release view latest-apk --json assets --jq '.assets[].name' || true)
+            if [ -n "$ASSETS" ]; then
+              echo "$ASSETS" | while IFS= read -r asset; do
+                [ -n "$asset" ] && gh release delete-asset latest-apk "$asset" --yes || true
+              done
+            fi
+          fi
+
+      - name: Publish Rolling Pre-release (Direct Assets, No Artifacts)
         if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: "didban v${{ env.AUTO_VERSION_NAME }} (R8 Split Releases)"
+          name: "didban v${{ env.AUTO_VERSION_NAME }} (Pre-release R8 Split APKs)"
           body: |
-            Unified auto-run & auto-versioned R8 release build:
+            Unified auto-run & auto-versioned R8 pre-release build (attached directly without using GitHub Actions artifact storage):
             - **Version Name:** `${{ env.AUTO_VERSION_NAME }}` (Base Code: `${{ env.AUTO_VERSION_CODE }}`)
             - **ABI Version Codes (64-bit > 32-bit):** `armeabi-v7a` (`*1`) < `arm64-v8a` (`*2`) < `x86` (`*3`) < `x86_64` (`*4`)
             - **Split APKs Only (No Universal APK):** `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`
             - **App Bundle:** `.aab` + Cafe Bazaar signed `.bin`
-            - **Integrity:** `SHA256SUMS.txt` included (R8 `mapping.txt` archived in workflow artifacts)
+            - **Integrity & Deobfuscation:** `SHA256SUMS.txt` and `didban-v${{ env.AUTO_VERSION_NAME }}-mapping.txt`
           prerelease: true
-          make_latest: "true"
+          make_latest: "false"
           files: dist-release/*

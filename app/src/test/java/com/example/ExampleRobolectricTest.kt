@@ -686,7 +686,54 @@ class ExampleRobolectricTest {
             )
         )
     }
+
+    @Test
+    fun `batch custom object training saves multiple burst photos in one call and supports appending angles`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = com.example.service.CustomObjectDatabase(context)
+        db.clearAll()
+
+        fun makeColorObject(r: Int, g: Int, b: Int): android.graphics.Bitmap {
+            val bmp = android.graphics.Bitmap.createBitmap(128, 128, android.graphics.Bitmap.Config.ARGB_8888)
+            val pixels = IntArray(128 * 128)
+            val fg = android.graphics.Color.rgb(r, g, b)
+            val accent = android.graphics.Color.rgb(250, 220, 60)
+            for (y in 0 until 128) {
+                for (x in 0 until 128) {
+                    pixels[y * 128 + x] = if (x in 30..98 && y in 30..98) accent else fg
+                }
+            }
+            bmp.setPixels(pixels, 0, 128, 0, 0, 128, 128)
+            return bmp
+        }
+
+        val burst = listOf(
+            makeColorObject(25, 90, 200),
+            makeColorObject(30, 96, 205),
+            makeColorObject(20, 84, 192)
+        )
+        val extra = listOf(makeColorObject(28, 92, 198))
+
+        val saved = db.trainFromPhotosBatch("دسته کلید", burst)
+        assertTrue(saved != null)
+        val (summary, sampleCount) = saved!!
+        assertEquals("دسته کلید", summary.labelFa)
+        assertEquals(3, summary.sourcePhotoCount)
+        assertTrue("Expected multiple augmented samples from 3 photos, got $sampleCount", sampleCount >= 6)
+
+        val reloaded = com.example.service.CustomObjectDatabase(context)
+        assertEquals(1, reloaded.summaries.value.size)
+        assertEquals(3, reloaded.summaries.value.first().sourcePhotoCount)
+
+        val appended = reloaded.trainFromPhotosBatch("دسته کلید", extra, targetId = summary.id)
+        assertTrue(appended != null)
+        assertEquals(4, appended!!.first.sourcePhotoCount)
+
+        reloaded.deleteObject(summary.id)
+        assertEquals(0, reloaded.summaries.value.size)
+
+        reloaded.clearAll()
+        burst.forEach { it.recycle() }
+        extra.forEach { it.recycle() }
+    }
 }
-
-
-

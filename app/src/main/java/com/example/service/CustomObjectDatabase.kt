@@ -357,6 +357,126 @@ class CustomObjectDatabase(context: Context) {
         return savedRecord.toSummary() to augNames
     }
 
+    /**
+     * Batch-trains a custom object from multiple real burst/angle [photos] in one pass,
+     * persisting to disk only once for noticeably faster responsiveness.
+     */
+    @Synchronized
+    fun trainFromPhotosBatch(
+        labelFa: String,
+        photos: List<Bitmap>,
+        targetId: String? = null
+    ): Pair<CustomObjectSummary, Int>? {
+        val cleanName = labelFa.trim().take(36)
+        val usablePhotos = photos.filter { !it.isRecycled && it.width > 1 && it.height > 1 }
+        if (cleanName.isBlank() || usablePhotos.isEmpty()) return null
+
+        val embedder = neuralEmbedder
+        val useFastBurst = usablePhotos.size >= 2
+        val newEntries = mutableListOf<PhotoEntry>()
+        val usedEngine = activeEngineId()
+
+        for (photo in usablePhotos.take(MAX_PHOTOS_PER_OBJECT)) {
+            val protos: List<FloatArray>
+            val thumbBmp: Bitmap
+            if (embedder != null) {
+                val (_, vecs) = if (useFastBurst) {
+                    embedder.extractFastAngleEmbeddings(photo)
+                } else {
+                    embedder.extractTrainingEmbeddings(photo)
+                }
+                if (vecs.isEmpty()) continue
+                protos = vecs
+                thumbBmp = createSquareThumbnail(photo, THUMB_SIZE)
+            } else {
+                val aug = CustomObjectFeatureExtractor.extractTrainingAugmentations(photo)
+                protos = aug.prototypes
+                thumbBmp = aug.thumbnailBitmap
+            }
+
+            val photoId = "ph_${UUID.randomUUID().toString().take(8)}"
+            val photoPath = saveThumbnail("${cleanName.hashCode().toUInt()}_$photoId", thumbBmp).orEmpty()
+            try {
+                thumbBmp.recycle()
+            } catch (_: Exception) {
+            }
+            newEntries.add(PhotoEntry(id = photoId, path = photoPath, prototypes = protos))
+        }
+
+        if (newEntries.isEmpty()) return null
+
+        val now = System.currentTimeMillis()
+        val existingIdx = when {
+            targetId != null -> records.indexOfFirst { it.id == targetId }
+            else -> records.indexOfFirst { it.labelFa.equals(cleanName, ignoreCase = true) }
+        }
+
+        val updatedList = records.toMutableList()
+        val savedRecord: StoredRecord
+
+        if (existingIdx >= 0) {
+            val prev = updatedList[existingIdx]
+            val compatiblePrevPhotos = when {
+                prev.engineType == usedEngine -> prev.photoEntries
+                usedEngine == MobileNetV3Embedder.ENGINE_ID -> reembedPhotosWithNeural(prev.photoEntries)
+                else -> emptyList()
+            }
+            val merged = compatiblePrevPhotos + newEntries
+            val trimmed = if (merged.size > MAX_PHOTOS_PER_OBJECT) {
+                val dropped = merged.dropLast(MAX_PHOTOS_PER_OBJECT)
+                dropped.forEach { deleteFileQuietly(it.path) }
+                merged.takeLast(MAX_PHOTOS_PER_OBJECT)
+            } else {
+                merged
+            }
+            val allProtos = trimmed.flatMap { it.prototypes }
+            val keepCalibration = prev.engineType == usedEngine
+            val bounds = thresholdBoundsFor(usedEngine)
+            savedRecord = prev.copy(
+                labelFa = cleanName,
+                enabled = true,
+                engineType = usedEngine,
+                photoEntries = trimmed,
+                negativePrototypes = if (keepCalibration) prev.negativePrototypes else emptyList(),
+                matchThreshold = if (keepCalibration) {
+                    prev.matchThreshold.coerceIn(bounds.start, bounds.endInclusive)
+                } else {
+                    defaultThresholdFor(usedEngine)
+                },
+                allPositivePrototypes = allProtos,
+                positiveCentroid = CustomObjectFeatureExtractor.computeCentroid(allProtos),
+                consecutiveMatchCount = 0
+            )
+            updatedList[existingIdx] = savedRecord
+        } else {
+            val newId = "obj_${UUID.randomUUID().toString().take(8)}"
+            val allProtos = newEntries.flatMap { it.prototypes }
+            savedRecord = StoredRecord(
+                id = newId,
+                labelFa = cleanName,
+                enabled = true,
+                engineType = usedEngine,
+                photoEntries = newEntries,
+                negativePrototypes = emptyList(),
+                matchThreshold = defaultThresholdFor(usedEngine),
+                positiveHits = 0,
+                falsePositives = 0,
+                missedCount = 0,
+                createdAtMs = now,
+                allPositivePrototypes = allProtos,
+                positiveCentroid = CustomObjectFeatureExtractor.computeCentroid(allProtos)
+            )
+            updatedList.add(0, savedRecord)
+        }
+
+        records = updatedList
+        persistToDisk()
+        publishSummaries()
+
+        val addedSamples = newEntries.sumOf { it.prototypes.size }
+        return savedRecord.toSummary() to addedSamples
+    }
+
     @Synchronized
     fun renameObject(id: String, newLabelFa: String): Boolean {
         val clean = newLabelFa.trim().take(36)

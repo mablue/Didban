@@ -4,10 +4,12 @@ import android.graphics.BitmapFactory
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
@@ -646,12 +649,14 @@ private sealed interface HomeGridTile {
     data object AddCustom : HomeGridTile
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SimpleCategoryGrid(
     enabledCategories: Set<ObjectCategory>,
     onToggleCategory: (ObjectCategory) -> Unit,
     customObjects: List<CustomObjectSummary> = emptyList(),
     onToggleCustomObject: (String, Boolean) -> Unit = { _, _ -> },
+    onManageCustomObject: (CustomObjectSummary) -> Unit = {},
     onAddCustomObjectClick: () -> Unit = {}
 ) {
     val haptics = LocalHapticFeedback.current
@@ -768,50 +773,69 @@ fun SimpleCategoryGrid(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(68.dp)
-                                    .clickable {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onToggleCustomObject(entry.id, !enabled)
-                                    }
-                                    .semantics(mergeDescendants = true) {
-                                        role = Role.Switch
-                                        stateDescription = if (enabled) "روشن" else "خاموش"
-                                        contentDescription = "شیء شخصی ${entry.labelFa}، ${if (enabled) "روشن" else "خاموش"}. برای تغییر ضربه بزنید"
-                                    }
                                     .testTag("chip_custom_${entry.id}")
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 10.dp)
+                                    modifier = Modifier.fillMaxSize()
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxSize()
+                                            .combinedClickable(
+                                                onClick = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    onToggleCustomObject(entry.id, !enabled)
+                                                },
+                                                onLongClick = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    onManageCustomObject(entry)
+                                                }
+                                            )
+                                            .padding(start = 10.dp, end = 2.dp)
+                                            .semantics(mergeDescendants = true) {
+                                                role = Role.Switch
+                                                stateDescription = if (enabled) "روشن" else "خاموش"
+                                                contentDescription = "شیء شخصی ${entry.labelFa}، ${if (enabled) "روشن" else "خاموش"}. برای تغییر ضربه بزنید و برای مدیریت نگه دارید"
+                                            }
                                     ) {
-                                        if (thumbBitmap != null) {
-                                            Image(
-                                                bitmap = thumbBitmap,
-                                                contentDescription = null,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .border(
-                                                        width = 1.5.dp,
-                                                        color = if (enabled) visual.accentColor else SurfaceBorder,
-                                                        shape = RoundedCornerShape(10.dp)
-                                                    )
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Rounded.AutoAwesome,
-                                                contentDescription = null,
-                                                tint = if (enabled) visual.accentColor else TextMuted,
-                                                modifier = Modifier.size(28.dp)
-                                            )
+                                        Box {
+                                            if (thumbBitmap != null) {
+                                                Image(
+                                                    bitmap = thumbBitmap,
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(38.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .border(
+                                                            width = 1.5.dp,
+                                                            color = if (enabled) visual.accentColor else SurfaceBorder,
+                                                            shape = RoundedCornerShape(10.dp)
+                                                        )
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.AutoAwesome,
+                                                    contentDescription = null,
+                                                    tint = if (enabled) visual.accentColor else TextMuted,
+                                                    modifier = Modifier.size(28.dp)
+                                                )
+                                            }
+                                            if (enabled) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = visual.accentColor,
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .size(16.dp)
+                                                        .background(SurfaceDark, CircleShape)
+                                                )
+                                            }
                                         }
                                         Text(
                                             text = entry.labelFa,
@@ -819,15 +843,24 @@ fun SimpleCategoryGrid(
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.Black,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
                                         )
                                     }
-                                    if (enabled) {
+                                    IconButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onManageCustomObject(entry)
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("btn_manage_custom_${entry.id}")
+                                    ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.CheckCircle,
-                                            contentDescription = null,
-                                            tint = visual.accentColor,
-                                            modifier = Modifier.size(22.dp)
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "مدیریت و حذف ${entry.labelFa}",
+                                            tint = if (enabled) TextPrimary else TextMuted,
+                                            modifier = Modifier.size(20.dp)
                                         )
                                     }
                                 }

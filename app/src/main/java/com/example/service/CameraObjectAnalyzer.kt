@@ -59,6 +59,9 @@ class CameraObjectAnalyzer(
     var isPaused: Boolean = false
 
     @Volatile
+    var isBurstCaptureMode: Boolean = false
+
+    @Volatile
     var scanIntervalMs: Long = 1000L
 
     @Volatile
@@ -360,7 +363,7 @@ class CameraObjectAnalyzer(
         val now = System.currentTimeMillis()
         val trainingCallback = pendingTrainingCaptureCallback
         val effectiveInterval = maxOf(scanIntervalMs, scanIntervalMs * thermalMultiplier)
-        if (trainingCallback == null && (isPaused || (now - lastAnalyzedTimestampMs) < effectiveInterval)) {
+        if (trainingCallback == null && (isPaused || isBurstCaptureMode || (now - lastAnalyzedTimestampMs) < effectiveInterval)) {
             imageProxy.close()
             return
         }

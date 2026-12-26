@@ -412,6 +412,81 @@ class DidbanViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun speakShortCue(messageFa: String) {
+        val prefs = preferences.value
+        val clean = messageFa.trim()
+        if (clean.isEmpty() || !prefs.speechEnabled) return
+        val useFinglish = ttsStatus.value == TtsStatus.PERSIAN_MISSING_DATA && prefs.allowEnglishFallback
+        val payload = if (useFinglish) PersianLabelDictionary.persianToFinglish(clean) else clean
+        speechManager.speakText(
+            text = payload,
+            allowEnglishFallback = prefs.allowEnglishFallback,
+            forceRepeat = true
+        )
+    }
+
+    fun trainCustomObjectFromBitmaps(
+        labelFa: String,
+        bitmaps: List<Bitmap>,
+        targetId: String? = null,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        val cleanName = labelFa.trim()
+        if (cleanName.isBlank() || bitmaps.isEmpty()) {
+            bitmaps.forEach {
+                try {
+                    it.recycle()
+                } catch (_: Exception) {
+                }
+            }
+            onComplete(false)
+            return
+        }
+
+        _isTrainingCustomObject.value = true
+        _customTrainingStatus.value = "در حال ذخیره «$cleanName»..."
+
+        viewModelScope.launch(Dispatchers.Default) {
+            val result = try {
+                customObjectDatabase.trainFromPhotosBatch(
+                    labelFa = cleanName,
+                    photos = bitmaps,
+                    targetId = targetId
+                )
+            } catch (_: Exception) {
+                null
+            } finally {
+                bitmaps.forEach { bmp ->
+                    try {
+                        bmp.recycle()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+
+            if (result != null) {
+                val (summary, _) = result
+                if (ObjectCategory.CUSTOM !in preferences.value.enabledCategories) {
+                    prefsRepo.setEnabledCategories(preferences.value.enabledCategories + ObjectCategory.CUSTOM)
+                }
+                val doneMsg = "«${summary.labelFa}» با ${summary.sourcePhotoCount} عکس آماده شد"
+                _customTrainingStatus.value = doneMsg
+                speakShortCue("${summary.labelFa} ذخیره شد")
+                _isTrainingCustomObject.value = false
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onComplete(true)
+                }
+            } else {
+                _customTrainingStatus.value = "خطا در ذخیره عکس‌ها، دوباره امتحان کنید"
+                speakShortCue("ذخیره نشد، دوباره امتحان کنید")
+                _isTrainingCustomObject.value = false
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onComplete(false)
+                }
+            }
+        }
+    }
+
     fun notifyCaptureFailed() {
         val msg = "عکس گرفته نشد، دوباره امتحان کنید"
         _customTrainingStatus.value = msg

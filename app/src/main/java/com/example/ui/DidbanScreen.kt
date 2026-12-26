@@ -81,6 +81,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.model.CustomObjectSummary
 import com.example.model.ObjectCategory
 import com.example.model.StandbyTimeoutPreset
 import com.example.model.TorchMode
@@ -133,12 +134,7 @@ fun DidbanScreen(
     val isThermalThrottling by viewModel.isThermalThrottling.collectAsState()
     val cameraError by viewModel.cameraError.collectAsState()
     val customObjects by viewModel.customObjects.collectAsState()
-    val customTrainingStatus by viewModel.customTrainingStatus.collectAsState()
     val isTrainingCustomObject by viewModel.isTrainingCustomObject.collectAsState()
-    val calibrationObjectId by viewModel.calibrationObjectId.collectAsState()
-    val lastCalibrationResult by viewModel.lastCalibrationResult.collectAsState()
-    val isCalibrationBusy by viewModel.isCalibrationBusy.collectAsState()
-    val hasCapturedTestFrame by viewModel.hasCapturedTestFrame.collectAsState()
 
     val customThumbByLabel = remember(customObjects) {
         customObjects.associate { it.labelFa to it.thumbnailPath }
@@ -146,6 +142,8 @@ fun DidbanScreen(
 
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showAddCustomDialog by remember { mutableStateOf(false) }
+    var addTargetObject by remember { mutableStateOf<CustomObjectSummary?>(null) }
+    var managingObjectId by remember { mutableStateOf<String?>(null) }
     var isInStandby by remember { mutableStateOf(false) }
     var lastInteractionTick by remember { mutableIntStateOf(0) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
@@ -180,7 +178,7 @@ fun DidbanScreen(
         preferences.standbyTimeout,
         showSettingsSheet,
         showAddCustomDialog,
-        calibrationObjectId,
+        managingObjectId,
         hasCameraPermission,
         isInStandby
     ) {
@@ -188,7 +186,7 @@ fun DidbanScreen(
             preferences.standbyTimeout == StandbyTimeoutPreset.OFF ||
             showSettingsSheet ||
             showAddCustomDialog ||
-            calibrationObjectId != null ||
+            managingObjectId != null ||
             !hasCameraPermission
         ) {
             isInStandby = false
@@ -311,41 +309,14 @@ fun DidbanScreen(
                 activeVisionEngineLabel = activeVisionEngineLabel,
                 isThermalThrottling = isThermalThrottling,
                 customObjects = customObjects,
-                customTrainingStatus = customTrainingStatus,
-                isTrainingCustomObject = isTrainingCustomObject,
-                hasCameraPermission = hasCameraPermission,
-                onCaptureCustomFromCamera = { labelFa, targetId ->
-                    cameraAnalyzer.requestNextFrameForTraining { bmp ->
-                        if (bmp != null) {
-                            viewModel.trainCustomObjectFromBitmap(labelFa, bmp, targetId)
-                        } else {
-                            viewModel.notifyCaptureFailed()
-                        }
-                    }
+                onOpenHomeAddCustom = {
+                    showSettingsSheet = false
+                    addTargetObject = null
+                    showAddCustomDialog = true
                 },
-                onTrainCustomFromBitmap = { labelFa, bmp, targetId ->
-                    viewModel.trainCustomObjectFromBitmap(labelFa, bmp, targetId)
-                },
-                onToggleCustomObject = { id, enabled ->
-                    viewModel.setCustomObjectEnabled(id, enabled)
-                },
-                onRenameCustomObject = { id, newName ->
-                    viewModel.renameCustomObject(id, newName)
-                },
-                onSetCustomObjectThreshold = { id, threshold ->
-                    viewModel.setCustomObjectThreshold(id, threshold)
-                },
-                onDeleteCustomObjectPhoto = { objId, photoId ->
-                    viewModel.deleteCustomObjectPhoto(objId, photoId)
-                },
-                onResetCustomObjectCalibration = { id ->
-                    viewModel.resetCustomObjectCalibration(id)
-                },
-                onOpenCalibrationTest = { id ->
-                    viewModel.openCalibrationFor(id)
-                },
-                onDeleteCustomObject = { id ->
-                    viewModel.deleteCustomObject(id)
+                onManageCustomObjectFromSettings = { entry ->
+                    showSettingsSheet = false
+                    managingObjectId = entry.id
                 },
                 onDismiss = {
                     showSettingsSheet = false
@@ -397,68 +368,63 @@ fun DidbanScreen(
 
         if (showAddCustomDialog) {
             AddCustomObjectDialog(
-                isTraining = isTrainingCustomObject,
+                initialLabelFa = addTargetObject?.labelFa.orEmpty(),
+                targetObjectId = addTargetObject?.id,
+                isSaving = isTrainingCustomObject,
                 hasCameraPermission = hasCameraPermission,
-                onCaptureFromCamera = { labelFa ->
-                    cameraAnalyzer.requestNextFrameForTraining { bmp ->
-                        if (bmp != null) {
-                            viewModel.trainCustomObjectFromBitmap(labelFa, bmp, null)
-                        } else {
-                            viewModel.notifyCaptureFailed()
-                        }
+                onSetBurstCaptureMode = { enabled ->
+                    cameraAnalyzer.isBurstCaptureMode = enabled
+                },
+                onRequestFrame = { callback ->
+                    cameraAnalyzer.requestNextFrameForTraining(callback)
+                },
+                onSpeakCue = { message ->
+                    viewModel.speakShortCue(message)
+                },
+                onSaveBatch = { labelFa, bitmaps, targetId ->
+                    viewModel.trainCustomObjectFromBitmaps(labelFa, bitmaps, targetId) { _ ->
+                        showAddCustomDialog = false
+                        addTargetObject = null
+                        lastInteractionTick++
                     }
                 },
-                onTrainFromBitmap = { labelFa, bmp ->
-                    viewModel.trainCustomObjectFromBitmap(labelFa, bmp, null)
-                },
                 onDismiss = {
+                    cameraAnalyzer.isBurstCaptureMode = false
                     showAddCustomDialog = false
+                    addTargetObject = null
                     lastInteractionTick++
                 }
             )
         }
 
-        val calibratingEntry = remember(calibrationObjectId, customObjects) {
-            calibrationObjectId?.let { id -> customObjects.firstOrNull { it.id == id } }
+        val managingEntry = remember(managingObjectId, customObjects) {
+            managingObjectId?.let { id -> customObjects.firstOrNull { it.id == id } }
         }
-        if (calibratingEntry != null) {
-            CustomObjectTestDialog(
-                entry = calibratingEntry,
-                result = lastCalibrationResult?.takeIf { it.objectId == calibratingEntry.id },
-                isBusy = isCalibrationBusy,
+        if (managingEntry != null) {
+            CustomObjectManageDialog(
+                entry = managingEntry,
                 hasCameraPermission = hasCameraPermission,
-                hasCapturedTestFrame = hasCapturedTestFrame,
-                onRunLiveTest = {
-                    cameraAnalyzer.requestNextFrameForTraining { bmp ->
-                        if (bmp != null) {
-                            val boxes = cameraAnalyzer.detectCandidateBoxes(bmp)
-                            viewModel.evaluateCustomObjectFrame(calibratingEntry.id, bmp, boxes)
-                        } else {
-                            viewModel.notifyCaptureFailed()
-                        }
-                    }
+                onToggleEnabled = { enabled ->
+                    viewModel.setCustomObjectEnabled(managingEntry.id, enabled, announce = true)
                 },
-                onCaptureNegativeFrame = {
-                    cameraAnalyzer.requestNextFrameForTraining { bmp ->
-                        if (bmp != null) {
-                            val boxes = cameraAnalyzer.detectCandidateBoxes(bmp)
-                            viewModel.captureAndRejectFalsePositiveFrame(calibratingEntry.id, bmp, boxes)
-                        } else {
-                            viewModel.notifyCaptureFailed()
-                        }
-                    }
-                },
-                onSubmitFeedback = { feedback ->
-                    viewModel.submitCalibrationFeedback(calibratingEntry.id, feedback)
+                onRename = { newName ->
+                    viewModel.renameCustomObject(managingEntry.id, newName)
                 },
                 onSetThreshold = { thr ->
-                    viewModel.setCustomObjectThreshold(calibratingEntry.id, thr)
+                    viewModel.setCustomObjectThreshold(managingEntry.id, thr)
                 },
-                onAddLastFrameAsPhoto = {
-                    viewModel.trainFromLastTestFrame(calibratingEntry.id, calibratingEntry.labelFa)
+                onAddMoreAngles = {
+                    managingObjectId = null
+                    addTargetObject = managingEntry
+                    showAddCustomDialog = true
+                },
+                onDelete = {
+                    viewModel.deleteCustomObject(managingEntry.id)
+                    managingObjectId = null
+                    lastInteractionTick++
                 },
                 onDismiss = {
-                    viewModel.dismissCalibration()
+                    managingObjectId = null
                     lastInteractionTick++
                 }
             )
@@ -599,7 +565,11 @@ fun DidbanScreen(
                             onToggleCustomObject = { id, enabled ->
                                 viewModel.setCustomObjectEnabled(id, enabled, announce = true)
                             },
+                            onManageCustomObject = { entry ->
+                                managingObjectId = entry.id
+                            },
                             onAddCustomObjectClick = {
+                                addTargetObject = null
                                 showAddCustomDialog = true
                             }
                         )
